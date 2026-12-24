@@ -184,6 +184,27 @@ class VolumeOrderFlowAggregator:
         self._prune(key[:3])
         return True
 
+    def restore_totals(self, totals: MarketFlowAggregateSchema) -> bool:
+        """Add a window from its counts, quantities, values and prices; the rest is calculated here."""
+        return self.restore_window(
+            self._build_aggregate(
+                w_key=(
+                    totals.provider_code,
+                    totals.provider_instrument_key,
+                    totals.timeframe,
+                    totals.window_start,
+                ),
+                w_end=totals.window_end,
+                market=totals.market,
+                trades=[],
+                cvd_vol=totals.cvd_volume,
+                cvd_val=totals.cvd_value,
+                status=totals.status,
+                base=totals,
+                base_is_older=False,
+            )
+        )
+
     def finalize_window(
         self,
         *,
@@ -305,7 +326,7 @@ class VolumeOrderFlowAggregator:
             if delta.total_quantity > Decimal("0")
             else 0.0
         )
-        sample = trades[-1]
+        sample = trades[-1] if trades else base
         return MarketFlowAggregateSchema(
             provider_code=provider_code,
             instrument_id=sample.instrument_id,
@@ -316,7 +337,7 @@ class VolumeOrderFlowAggregator:
             window_end=w_end,
             status=status,
             calculation_version=self.calculation_version,
-            source_watermark=sample.source_timestamp if base is None or base_is_older else base.source_watermark,
+            source_watermark=trades[-1].source_timestamp if base is None or base_is_older else base.source_watermark,
             total_trade_count=delta.total_count,
             buy_trade_count=delta.buy_count,
             sell_trade_count=delta.sell_count,

@@ -139,6 +139,37 @@ class CumulativeDeltaTracker:
             state.source_watermark = trade.source_timestamp
         return state.model_copy(), is_late
 
+    def restore(
+        self,
+        *,
+        provider_code: str,
+        instrument_key: str,
+        market: str,
+        timeframe: str,
+        cvd_volume: Decimal,
+        cvd_value: Decimal,
+        trade_count: int,
+        as_of: datetime,
+        segment: str = "NSE_EQ",
+    ) -> None:
+        """Start from a saved session total. The trades behind it are not kept in memory."""
+        policy = self.default_reset_policy
+        self._states[(provider_code, instrument_key, timeframe, policy)] = CvdStateSchema(
+            provider_code=provider_code,
+            provider_instrument_key=instrument_key,
+            market=market,
+            timeframe=timeframe,
+            reset_policy=policy,
+            session_key=self._resolve_session_key(
+                market=market, segment=segment, timestamp_utc=as_of, current_session_key=None
+            ),
+            cvd_volume=cvd_volume,
+            cvd_value=cvd_value,
+            source_watermark=as_of,
+            trade_count=trade_count,
+        )
+        self._trimmed.add((provider_code, instrument_key, timeframe))
+
     def recompute(
         self,
         *,

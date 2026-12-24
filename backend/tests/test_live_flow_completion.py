@@ -327,6 +327,39 @@ async def test_history_and_timer_state_survive_a_restart(db) -> None:  # noqa: F
 
 
 @needs_test_db
+async def test_totals_are_exact_when_only_the_newest_trades_are_replayed(db, monkeypatch) -> None:  # noqa: F811
+    from app.market_data.orchestration import state_store
+
+    live = _service(db)
+    runs = await _feed(live, ["TEST-A", "TEST-B"], persist=True)
+    monkeypatch.setattr(state_store, "MAX_REPLAYED_TRADES", 0)
+    monkeypatch.setattr(state_store, "MIN_REPLAYED_PER_INSTRUMENT", 11)
+    restarted = _service(db)
+    counts = await restore_engines(db, restarted.engines)
+    assert counts["trade"] == 22 < len(runs)
+
+    def totals(svc):
+        items = svc.engines.order_flow.aggregator.list_aggregates()
+        return {(a.provider_instrument_key, a.timeframe, a.window_start): a.model_dump() for a in items}
+
+    assert totals(restarted) == totals(live)
+    # A trade in the open minute, a late one and one in the next minute are all added to those totals.
+    for minute, n in ((MINUTES - 1, 9), (MINUTES - 3, 9), (MINUTES, 0)):
+        p = _payload("TEST-A", minute, n)
+        for svc in (live, restarted):
+            run = await svc.run_pipeline(context=_ctx(p), initial_payload=p, persist=False)
+            assert run.failure_reason is None
+
+    def numbers(svc):
+        return {
+            key: (w["total_trade_count"], w["volume_delta"], w["total_trade_value"], w["high_price"], w["low_price"])
+            for key, w in totals(svc).items()
+        }
+
+    assert numbers(restarted) == numbers(live)
+
+
+@needs_test_db
 async def test_old_history_is_deleted(db, monkeypatch) -> None:  # noqa: F811
     await _feed(_service(db), ["TEST-A"], persist=True)
     monkeypatch.setitem(HISTORY_LIMITS, "score", 3)

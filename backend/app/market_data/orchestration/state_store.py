@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from sqlalchemy import ColumnElement, and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,9 +25,12 @@ from app.market_data.aggregation.schemas import (
     SectorClassificationRecord,
 )
 from app.market_data.confirmation.schemas import MultiTimeframeConfirmationResult
-from app.market_data.flow.enums import AggregateStatus
+from app.market_data.confirmation.timeframe_groups import SUPPORTED_TIMEFRAMES
+from app.market_data.flow.aggregation import MAX_WINDOWS_PER_SERIES
+from app.market_data.flow.enums import AggregateStatus, AggressorSide
 from app.market_data.flow.models import MarketFlowAggregate, TradeFlowObservation
 from app.market_data.flow.schemas import MarketFlowAggregateSchema, TradeFlowClassificationResult
+from app.market_data.flow.windows import TIMEFRAME_SECONDS, compute_window_bounds
 from app.market_data.flow_scoring.schemas import FlowStrengthScoreResult
 from app.market_data.institutional.schemas import InstitutionalActivityCandidateSchema
 from app.market_data.leaderboards.schemas import LeaderboardSnapshot
@@ -43,9 +46,10 @@ logger = logging.getLogger(__name__)
 PIPELINE_PROVENANCE_KEY = "pipeline"
 
 TRADE_RESTORE_DAYS = 2
-MAX_RESTORED_TRADES = 200_000
-LONG_TIMEFRAMES = ("1h", "4h", "1d")
-LONG_WINDOW_RESTORE_DAYS = 60
+# Newest trades replayed after a restart, shared by all instruments. Database totals cover the rest.
+MAX_REPLAYED_TRADES = 30_000
+MIN_REPLAYED_PER_INSTRUMENT = 500
+WINDOW_RESTORE_DAYS = 60
 STATE_RESTORE_DAYS = 30
 
 _KINDS: dict[type[BaseModel], str] = {
@@ -228,7 +232,7 @@ async def restore_engines(
         counts["sector_classification"] = await _restore_sectors(session, engines)
         counts["trade"] = await _restore_trades(session, engines, current)
         counts["analyzed_window"] = await _mark_analyzed_windows(session, engines)
-        counts["long_window"] = await _restore_long_windows(session, engines, current)
+        counts["saved_window"] = await _restore_saved_windows(session, engines, current)
         restorers = {
             "score": engines.flow_strength.engine.restore,
             "confirmation": engines.confirmation.engine.restore,
@@ -345,26 +349,38 @@ async def _restore_sectors(session: AsyncSession, engines: "PipelineEngines") ->
 
 
 async def _restore_trades(session: AsyncSession, engines: "PipelineEngines", now: datetime) -> int:
-    """Replay recent saved trades into the window aggregator without re-running later stages."""
+    """Replay the newest saved trades, on top of database totals for the trades before them.
+
+    Replaying every trade would take minutes on a busy day. The replay does not re-run later stages.
+    """
+    t = TradeFlowObservation
     since = (now - timedelta(days=TRADE_RESTORE_DAYS)).replace(hour=0, minute=0, second=0, microsecond=0)
-    rows = (
-        await session.scalars(
-            select(TradeFlowObservation)
-            .where(TradeFlowObservation.source_timestamp >= since)
-            .order_by(TradeFlowObservation.source_timestamp.desc(), TradeFlowObservation.created_at.desc())
-            .limit(MAX_RESTORED_TRADES)
+    # Trades without this were not written by this pipeline, so their market is unknown.
+    from_pipeline = func.json_extract_path(t.provenance_metadata, PIPELINE_PROVENANCE_KEY).is_not(None)
+    instruments = (
+        await session.execute(
+            select(t.provider_code, t.provider_instrument_key).where(t.source_timestamp >= since).distinct()
         )
     ).all()
-    if len(rows) == MAX_RESTORED_TRADES:
-        logger.warning(
-            "Only the latest %d trades were restored; the oldest restored windows may be partial.",
-            MAX_RESTORED_TRADES,
+    if not instruments:
+        return 0
+    limit = max(MIN_REPLAYED_PER_INSTRUMENT, MAX_REPLAYED_TRADES // len(instruments))
+    replay: list[TradeFlowObservation] = []
+    for provider, key in instruments:
+        mine = (t.provider_code == provider, t.provider_instrument_key == key, from_pipeline)
+        cutoff = await session.scalar(
+            select(t.source_timestamp)
+            .where(*mine, t.source_timestamp >= since)
+            .order_by(t.source_timestamp.desc())
+            .offset(limit - 1)
+            .limit(1)
         )
-    restored = 0
-    for row in reversed(rows):
-        meta = (row.provenance_metadata or {}).get(PIPELINE_PROVENANCE_KEY)
-        if not meta:
-            continue  # Not written by this pipeline, so its market is unknown.
+        rows = (await session.scalars(select(t).where(*mine, t.source_timestamp >= (cutoff or since)))).all()
+        if cutoff is not None:
+            await _restore_totals(session, engines, rows[0], mine, since, cutoff)
+        replay.extend(rows)
+    for row in sorted(replay, key=lambda r: (r.source_timestamp, r.created_at)):
+        meta = row.provenance_metadata[PIPELINE_PROVENANCE_KEY]
         engines.restore_trade(
             _trade_from_row(row),
             market=meta["market"],
@@ -372,21 +388,130 @@ async def _restore_trades(session: AsyncSession, engines: "PipelineEngines", now
             session_valid=bool(meta["session_valid"]),
             currency=meta.get("currency") or ("USDT" if meta["market"] == "CRYPTO" else "USD"),
         )
-        restored += 1
-    return restored
+    return len(replay)
 
 
-async def _restore_long_windows(
+async def _restore_totals(
+    session: AsyncSession,
+    engines: "PipelineEngines",
+    sample: TradeFlowObservation,
+    mine: tuple[ColumnElement[bool], ...],
+    since: datetime,
+    cutoff: datetime,
+) -> None:
+    """Load the windows of one instrument from the start of the trading day until `cutoff`."""
+    t = TradeFlowObservation
+    market = sample.provenance_metadata[PIPELINE_PROVENANCE_KEY]["market"]
+    day_start, _ = compute_window_bounds(cutoff, "1d", market=market)
+    minute = func.date_trunc("minute", t.source_timestamp)
+    sides = {
+        "buy": t.aggressor_side == AggressorSide.BUY_INITIATED.value,
+        "sell": t.aggressor_side == AggressorSide.SELL_INITIATED.value,
+        "unknown": t.aggressor_side.not_in(
+            (AggressorSide.BUY_INITIATED.value, AggressorSide.SELL_INITIATED.value)
+        ),
+    }
+    sums = [
+        column
+        for side, is_side in sides.items()
+        for column in (
+            func.count().filter(is_side).label(f"{side}_trade_count"),
+            func.coalesce(func.sum(t.trade_quantity).filter(is_side), 0).label(f"{side}_quantity"),
+            func.coalesce(func.sum(t.trade_value).filter(is_side), 0).label(f"{side}_trade_value"),
+        )
+    ]
+    # first() and last() are TimescaleDB functions: the price at the earliest and latest time.
+    minutes = await session.execute(
+        select(
+            minute.label("minute"),
+            *sums,
+            func.first(t.trade_price, t.source_timestamp).label("open_price"),
+            func.max(t.trade_price).label("high_price"),
+            func.min(t.trade_price).label("low_price"),
+            func.last(t.trade_price, t.source_timestamp).label("close_price"),
+            func.max(t.source_timestamp).label("source_watermark"),
+        )
+        .where(*mine, t.source_timestamp >= max(day_start, since), t.source_timestamp < cutoff)
+        .group_by(minute)
+        .order_by(minute)
+    )
+    windows: dict[tuple[str, datetime], MarketFlowAggregateSchema] = {}
+    cvd_volume = cvd_value = Decimal("0")
+    trade_count = 0
+    watermark: datetime | None = None
+    for row in minutes.mappings():
+        cvd_volume += row["buy_quantity"] - row["sell_quantity"]
+        cvd_value += row["buy_trade_value"] - row["sell_trade_value"]
+        trade_count += sum(row[f"{side}_trade_count"] for side in sides)
+        watermark = row["source_watermark"]
+        for timeframe in SUPPORTED_TIMEFRAMES:
+            start, end = compute_window_bounds(row["minute"], timeframe, market=market)
+            window = windows.get((timeframe, start))
+            if window is None:
+                is_open = start == compute_window_bounds(cutoff, timeframe, market=market)[0]
+                window = windows[(timeframe, start)] = MarketFlowAggregateSchema(
+                    provider_code=sample.provider_code,
+                    provider_instrument_key=sample.provider_instrument_key,
+                    instrument_id=sample.instrument_id,
+                    market=market,
+                    timeframe=timeframe,
+                    window_start=start,
+                    window_end=end,
+                    status=AggregateStatus.OPEN if is_open else AggregateStatus.FINAL,
+                    open_price=row["open_price"],
+                    high_price=row["high_price"],
+                    low_price=row["low_price"],
+                    data_classification=sample.data_classification,
+                    entitlement_reference=sample.entitlement_reference,
+                )
+            for column in sums:
+                setattr(window, column.name, getattr(window, column.name) + row[column.name])
+            window.high_price = max(window.high_price, row["high_price"])
+            window.low_price = min(window.low_price, row["low_price"])
+            window.close_price = row["close_price"]
+            window.source_watermark = watermark
+            window.cvd_volume, window.cvd_value = cvd_volume, cvd_value
+    aggregator = engines.order_flow.aggregator
+    for window in windows.values():
+        aggregator.restore_totals(window)
+    if watermark is None:
+        return
+    for timeframe in SUPPORTED_TIMEFRAMES:
+        aggregator.cvd_tracker.restore(
+            provider_code=sample.provider_code,
+            instrument_key=sample.provider_instrument_key,
+            market=market,
+            timeframe=timeframe,
+            cvd_volume=cvd_volume,
+            cvd_value=cvd_value,
+            trade_count=trade_count,
+            as_of=watermark,
+        )
+
+
+async def _restore_saved_windows(
     session: AsyncSession, engines: "PipelineEngines", now: datetime
 ) -> int:
-    """Load older 1h/4h/1d windows, which need more history than the replayed trades cover."""
+    """Load older finished windows, as far back as the window history kept in memory."""
     rows = (
         await session.scalars(
             select(MarketFlowAggregate)
             .where(
-                MarketFlowAggregate.timeframe.in_(LONG_TIMEFRAMES),
                 MarketFlowAggregate.status == AggregateStatus.FINAL.value,
-                MarketFlowAggregate.window_start >= now - timedelta(days=LONG_WINDOW_RESTORE_DAYS),
+                or_(
+                    *(
+                        and_(
+                            MarketFlowAggregate.timeframe == tf,
+                            MarketFlowAggregate.window_start
+                            >= now
+                            - min(
+                                timedelta(days=WINDOW_RESTORE_DAYS),
+                                timedelta(seconds=TIMEFRAME_SECONDS[tf] * MAX_WINDOWS_PER_SERIES),
+                            ),
+                        )
+                        for tf in SUPPORTED_TIMEFRAMES
+                    )
+                ),
             )
             .order_by(MarketFlowAggregate.window_start)
         )
