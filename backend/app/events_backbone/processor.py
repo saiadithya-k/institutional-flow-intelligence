@@ -15,6 +15,7 @@ from app.entitlements.policy import (
     enforce_shared_pipeline_access,
 )
 from app.events_backbone.consumer_group import RedisStreamConsumerManager
+from app.events_backbone.dead_letter_store import DeadLetterStore
 from app.events_backbone.enums import (
     DeliveryErrorClass,
     DlqDisposition,
@@ -73,6 +74,7 @@ class ReliableEventProcessor:
         self.backoff = ExponentialBackoffPolicy(self.retry_config.backoff)
         self.processing_version = processing_version
         self.dlq_records: list[DeadLetterRecordSchema] = []
+        self.dead_letter_store: DeadLetterStore | None = None
         self.metrics = BackboneMetrics()
         self._ack_latency_sum: float = 0.0
 
@@ -337,12 +339,16 @@ class ReliableEventProcessor:
             original_envelope=dict(raw_fields),
         )
         self.dlq_records.append(dlq)
+        if self.dead_letter_store is not None:
+            await self.dead_letter_store.save(dlq)
         if len(self.dlq_records) > MAX_DLQ_RECORDS:
             # Drop a record that is already dealt with. If there is none, the oldest one goes.
             drop = next(
                 (i for i, d in enumerate(self.dlq_records) if d.disposition != DlqDisposition.PENDING_REVIEW), 0
             )
             lost = self.dlq_records.pop(drop)
+            if self.dead_letter_store is not None:
+                await self.dead_letter_store.forget(lost)
             if lost.disposition == DlqDisposition.PENDING_REVIEW:
                 logger.warning("Dead-letter list is full; event %s can no longer be replayed.", lost.event_id)
         self.metrics.dlq_count += 1

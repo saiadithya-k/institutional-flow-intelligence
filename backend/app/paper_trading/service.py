@@ -17,7 +17,7 @@ from app.events_backbone.schemas import StandardEventEnvelope
 from app.events_backbone.service import EventBackboneService
 from app.monitoring.service import PipelineMonitoringService
 from app.paper_trading.enums import LedgerEntryType, PaperOrderStatus, PaperOrderType
-from app.paper_trading.execution import simulate_order_execution
+from app.paper_trading.execution import SimulatedFillResult, simulate_order_execution
 from app.paper_trading.models import (
     PaperAccountModel,
     PaperLedgerEntryModel,
@@ -50,6 +50,8 @@ from app.risk.schemas import (
 from app.risk.service import RiskManagementService
 
 logger = logging.getLogger(__name__)
+
+OPEN_STATUSES = (PaperOrderStatus.PENDING_TRIGGER.value, PaperOrderStatus.PARTIALLY_FILLED.value)
 
 
 def _q4(val: Decimal) -> Decimal:
@@ -317,6 +319,7 @@ class PaperTradingService:
         quantity: Decimal,
         cost_cfg: TransactionCostConfig,
         session: AsyncSession,
+        order_type: PaperOrderType = PaperOrderType.MARKET,
     ) -> RiskDecision:
         notional = max(Decimal("0"), quantity * price.price)
         return await self.risk_service.evaluate(
@@ -335,6 +338,7 @@ class PaperTradingService:
                     price_timestamp=price.timestamp,
                     is_trading_session_open=price.is_session_open,
                     is_instrument_eligible=price.is_eligible,
+                    is_stop_loss_exit=order_type == PaperOrderType.STOP_LOSS and side == OrderSide.SELL,
                     estimated_fees=max(cost_cfg.min_fee, _q4(notional * (cost_cfg.fee_bps / Decimal("10000")))),
                 ),
                 portfolio=await self.build_portfolio_context(account=account, session=session),
@@ -368,6 +372,7 @@ class PaperTradingService:
         t0 = time.perf_counter()
         self.assert_paper_only_boundary()
         acct = await self._get_owned_account(account_id=req.account_id, owner_id=owner_id, session=session)
+        acct = await self._lock_account(acct.account_id, session)
 
         # Duplicate order / idempotency protection
         existing = (
@@ -389,7 +394,13 @@ class PaperTradingService:
         cost_cfg = cost_config or TransactionCostConfig()
         price = await self._price_for(acct, symbol=req.symbol, exchange=req.exchange, side=req.side, session=session)
         risk_decision = await self._evaluate_risk(
-            acct, price=price, side=req.side, quantity=req.quantity, cost_cfg=cost_cfg, session=session
+            acct,
+            price=price,
+            side=req.side,
+            quantity=req.quantity,
+            cost_cfg=cost_cfg,
+            session=session,
+            order_type=req.order_type,
         )
 
         now = datetime.now(timezone.utc)
@@ -477,7 +488,29 @@ class PaperTradingService:
                 )
             return self._to_order_resp(order)
 
-        # Transactional fill: update account cash, position, trade, and immutable ledger
+        await self._fill(order, acct, price=price, sim=sim, cost_cfg=cost_cfg, session=session)
+        if self.monitoring_service is not None:
+            filled = order.status != PaperOrderStatus.REJECTED.value
+            self.monitoring_service.record_paper_order(
+                filled=filled, failed=not filled, latency_ms=(time.perf_counter() - t0) * 1000.0
+            )
+        return self._to_order_resp(order)
+
+    async def _fill(
+        self,
+        order: PaperOrderModel,
+        acct: PaperAccountModel,
+        *,
+        price: ServerPrice,
+        sim: SimulatedFillResult,
+        cost_cfg: TransactionCostConfig,
+        session: AsyncSession,
+    ) -> bool:
+        """Book a fill: cash, position, trade and ledger. The caller must hold the account's row lock.
+
+        Returns False, with the reason on the order, if the account cannot cover it.
+        """
+        side = OrderSide(order.side)
         assert sim.fill_price is not None
         fill_qty = sim.filled_quantity
         fill_price = sim.fill_price
@@ -497,13 +530,12 @@ class PaperTradingService:
         pos_before = pos.quantity if pos is not None else Decimal("0")
         realized_pnl = Decimal("0.0000")
 
-        if req.side == OrderSide.BUY:
+        if side == OrderSide.BUY:
             total_cost = _q4(fill_qty * fill_price + fees)
             if total_cost > cash_before:
-                order.status = PaperOrderStatus.REJECTED.value
-                order.rejection_reason = "Insufficient paper cash after simulated slippage and fees."
+                self._refuse(order, "Insufficient paper cash after simulated slippage and fees.")
                 await session.flush()
-                return self._to_order_resp(order)
+                return False
             cash_after = _q4(cash_before - total_cost)
             if pos is None:
                 pos = PaperPositionModel(
@@ -533,7 +565,10 @@ class PaperTradingService:
             pos_after = pos.quantity
             entry_type = LedgerEntryType.BUY_FILL
         else:
-            assert pos is not None and pos.quantity >= fill_qty
+            if pos is None or pos.quantity < fill_qty:
+                self._refuse(order, "The account no longer holds enough to sell.")
+                await session.flush()
+                return False
             proceeds = _q4(fill_qty * fill_price - fees)
             cash_after = _q4(cash_before + proceeds)
             realized_pnl = _q4((fill_price - pos.avg_entry_price) * fill_qty - fees)
@@ -559,9 +594,14 @@ class PaperTradingService:
         if total_equity > acct.peak_equity:
             acct.peak_equity = total_equity
 
+        filled_before = order.filled_quantity
+        total_filled = filled_before + fill_qty
+        order.avg_fill_price = (
+            filled_before * (order.avg_fill_price or Decimal("0")) + fill_qty * fill_price
+        ) / total_filled
         order.status = sim.status.value
-        order.filled_quantity = fill_qty
-        order.avg_fill_price = fill_price
+        order.filled_quantity = total_filled
+        order.rejection_reason = None
         order.updated_at = datetime.now(timezone.utc)
 
         exec_ts = datetime.now(timezone.utc)
@@ -572,7 +612,7 @@ class PaperTradingService:
             instrument_id=price.instrument_id,
             symbol=price.symbol,
             exchange=price.exchange,
-            side=req.side.value,
+            side=order.side,
             quantity=fill_qty,
             reference_price=price.price,
             fill_price=fill_price,
@@ -589,11 +629,15 @@ class PaperTradingService:
             account_id=acct.account_id,
             order_id=order.order_id,
             trade_id=trade.trade_id,
-            idempotency_key=f"ledger-{order.idempotency_key}",
+            idempotency_key=(
+                f"ledger-{order.idempotency_key}"
+                if filled_before == 0
+                else f"ledger-{order.order_id}-{trade.trade_id}"
+            ),
             entry_type=entry_type.value,
             instrument_id=price.instrument_id,
             symbol=price.symbol,
-            side=req.side.value,
+            side=order.side,
             quantity=fill_qty,
             reference_price=price.price,
             fill_price=fill_price,
@@ -610,13 +654,6 @@ class PaperTradingService:
         session.add(ledger)
         await session.flush()
 
-        if self.monitoring_service is not None:
-            self.monitoring_service.record_paper_order(
-                filled=True,
-                failed=False,
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
-            )
-
         await self._emit_paper_event(
             EventType.PAPER_ORDER_FILLED,
             price.provider_code,
@@ -632,7 +669,136 @@ class PaperTradingService:
             price.provider_code,
             {"symbol": order.symbol, "execution_model_version": cost_cfg.model_version},
         )
-        return self._to_order_resp(order)
+        return True
+
+    @staticmethod
+    def _refuse(order: PaperOrderModel, reason: str) -> None:
+        # What was filled earlier stays filled; only the rest of the order ends.
+        order.status = (
+            PaperOrderStatus.CANCELLED if order.filled_quantity > 0 else PaperOrderStatus.REJECTED
+        ).value
+        order.rejection_reason = reason
+        order.updated_at = datetime.now(timezone.utc)
+
+    async def check_open_order(self, *, order_id: UUID, session: AsyncSession) -> bool:
+        """Try to fill a waiting order at the latest price. The caller commits if this returns True."""
+        self.assert_paper_only_boundary()
+        account_id = await session.scalar(
+            select(PaperOrderModel.account_id).where(PaperOrderModel.order_id == order_id)
+        )
+        acct = await self._lock_account(account_id, session)
+        order = await session.scalar(
+            select(PaperOrderModel)
+            .where(PaperOrderModel.order_id == order_id)
+            .execution_options(populate_existing=True)
+        )
+        if order is None or order.status not in OPEN_STATUSES:
+            return False  # Filled or cancelled in the meantime.
+        side = OrderSide(order.side)
+        try:
+            price = await self._price_for(
+                acct, symbol=order.symbol, exchange=order.exchange, side=side, session=session
+            )
+        except IFIException:
+            return False  # No recent price yet.
+        if not price.is_session_open or not self.price_service.is_allowed(price):
+            return False
+
+        cost_cfg = TransactionCostConfig()
+        remaining = order.quantity - order.filled_quantity
+        sim = simulate_order_execution(
+            side=side,
+            order_type=PaperOrderType(order.order_type),
+            quantity=remaining,
+            reference_price=price.price,
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            cost_config=cost_cfg,
+        )
+        if sim.status == PaperOrderStatus.PENDING_TRIGGER:
+            return False
+        decision = await self._evaluate_risk(
+            acct,
+            price=price,
+            side=side,
+            quantity=remaining,
+            cost_cfg=cost_cfg,
+            session=session,
+            order_type=PaperOrderType(order.order_type),
+        )
+        if "STALE_MARKET_DATA" in decision.triggered_constraints:
+            return False  # Older than this user's own limit, so wait for a newer price.
+        order.risk_decision = decision.decision.value
+        order.risk_evaluation_id = decision.evaluation_id
+        if decision.decision != RiskDecisionStatus.APPROVED:
+            self._refuse(order, decision.explanation)
+            await session.flush()
+            await self._emit_paper_event(
+                EventType.PAPER_ORDER_REJECTED,
+                price.provider_code,
+                {"order_id": str(order.order_id), "reason": order.rejection_reason},
+            )
+            return True
+        order.reference_price = price.price
+        order.provider_code = price.provider_code
+        await self._fill(order, acct, price=price, sim=sim, cost_cfg=cost_cfg, session=session)
+        return True
+
+    async def update_position_values(self, *, account_id: UUID, session: AsyncSession) -> int:
+        """Value an account's positions at the latest prices. Returns how many changed."""
+        acct = await self._lock_account(account_id, session)
+        positions = (
+            await session.scalars(
+                select(PaperPositionModel)
+                .where(PaperPositionModel.account_id == account_id)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        changed = 0
+        for pos in positions:
+            if pos.quantity == 0:
+                continue
+            try:
+                # A holding is worth what a buyer would pay for it now.
+                price = await self._price_for(
+                    acct, symbol=pos.symbol, exchange=pos.exchange, side=OrderSide.SELL, session=session
+                )
+            except IFIException:
+                continue
+            if price.price == pos.last_reference_price or not self.price_service.is_allowed(price):
+                continue
+            pos.last_reference_price = price.price
+            pos.unrealized_pnl = _q4((price.price - pos.avg_entry_price) * pos.quantity)
+            changed += 1
+        if changed:
+            equity = _q4(acct.cash_balance + sum((p.quantity * p.last_reference_price for p in positions), Decimal("0")))
+            acct.peak_equity = max(acct.peak_equity, equity)
+            await session.flush()
+        return changed
+
+    @staticmethod
+    async def _lock_account(account_id: UUID, session: AsyncSession) -> PaperAccountModel:
+        """Lock the account row, so two fills cannot spend the same cash."""
+        return (
+            await session.execute(
+                select(PaperAccountModel)
+                .where(PaperAccountModel.account_id == account_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+
+    async def list_orders(
+        self, *, account_id: UUID, owner_id: str, session: AsyncSession, limit: int = 200
+    ) -> list[PaperOrderResponse]:
+        await self._get_owned_account(account_id=account_id, owner_id=owner_id, session=session)
+        rows = await session.scalars(
+            select(PaperOrderModel)
+            .where(PaperOrderModel.account_id == account_id)
+            .order_by(PaperOrderModel.status.in_(OPEN_STATUSES).desc(), PaperOrderModel.created_at.desc())
+            .limit(limit)
+        )
+        return [self._to_order_resp(o) for o in rows]
 
     async def get_order(
         self, *, order_id: UUID, owner_id: str, session: AsyncSession
@@ -664,6 +830,8 @@ class PaperTradingService:
                 message=f"Paper order {order_id} not found.",
             )
         await self._get_owned_account(account_id=order.account_id, owner_id=clean_owner, session=session)
+        await self._lock_account(order.account_id, session)
+        await session.refresh(order)
         if order.status in {PaperOrderStatus.FILLED.value, PaperOrderStatus.REJECTED.value, PaperOrderStatus.CANCELLED.value}:
             raise IFIException(
                 status_code=400,

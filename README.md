@@ -95,14 +95,37 @@ docker exec ifi_backend alembic upgrade head
 docker compose restart backend
 ```
 
-If `backend/requirements.txt` changed, run `docker compose up --build -d` first. Back up the database before an upgrade:
+If `backend/requirements.txt` changed, run `docker compose up --build -d` first. Back up the database before an upgrade (see [Backups](#backups)):
 
 ```bash
 docker exec ifi_postgres pg_dump -U ifi_user -Fc -f /tmp/ifi.dump ifi_db
 docker cp ifi_postgres:/tmp/ifi.dump ./ifi.dump
 ```
 
-Keep the backup private: it contains account data.
+## Backups
+
+The `backup` container saves the database once a day and keeps the newest 14 files. If the computer was off, it saves one soon after the next start. Settings in `.env`:
+
+- `BACKUP_DIR`: the folder for the files, for example `C:/Users/you/ifi_backups/daily`. When it is empty, they go to a Docker volume.
+- `BACKUP_KEEP`: how many files to keep.
+
+Backups contain account data. Keep the folder private and outside folders that sync online, unless you want them there. They are on the same computer as the database, so copy one to another place now and then.
+
+To restore a backup into a new database, and leave the current one as it is:
+
+```bash
+docker exec ifi_postgres createdb -U ifi_user ifi_restored
+docker exec ifi_postgres psql -U ifi_user -d ifi_restored -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()"
+docker cp ./ifi_auto_<date>.dump ifi_postgres:/tmp/restore.dump
+docker exec ifi_postgres pg_restore -U ifi_user -d ifi_restored --no-owner /tmp/restore.dump
+docker exec ifi_postgres psql -U ifi_user -d ifi_restored -c "SELECT timescaledb_post_restore()"
+```
+
+Then set `DOCKER_DATABASE_URL` in `.env` to the new database and run `docker compose up -d backend`.
+
+## Exchange rates
+
+Set `FRANKFURTER_ENABLED=true` to load daily reference rates from [Frankfurter](https://frankfurter.dev/). The first start loads one year; after that IFI looks for new rates every six hours.
 
 ## Tests
 
@@ -139,5 +162,5 @@ API documentation is at <http://localhost:8000/docs> while the backend runs outs
 ## Known limits
 
 - Speed in a test with 25 instruments was about 140 trades per second on one PC. A very busy crypto pair can go above that for a while; trades then wait in Redis and are processed later.
-- A trade that fails can be retried only until the app restarts.
-- Limit and stop orders in paper trading that do not fill immediately are not checked again later.
+- Waiting paper orders and position values are checked every 30 seconds, so a price that is reached only briefly in between can be missed. Waiting orders do not expire.
+- The list of failed events keeps the newest 10,000.

@@ -14,7 +14,9 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.database.redis import create_redis_client
 from app.database.session import create_db_engine, create_session_factory
+from app.events_backbone.dead_letter_store import DeadLetterStore
 from app.events_backbone.service import EventBackboneService
+from app.market_data.fx.updates import update_fx_rates
 from app.market_data.providers.alpaca.provider import AlpacaProvider
 from app.market_data.providers.alpaca.websocket import AlpacaWebSocketManager
 from app.market_data.providers.binance.events import BinanceEventPublisher
@@ -232,6 +234,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_client=redis_client,
         policy_service=data_access_policy_service,
     )
+    dead_letter_store = DeadLetterStore(db_session_factory)
+    try:
+        waiting = await app.state.event_backbone_service.use_dead_letter_store(dead_letter_store)
+        if waiting:
+            logger.info("Loaded %d failed events that can still be retried", waiting)
+    except Exception as exc:
+        logger.warning("Saved failed events were not loaded: %s", exc)
     app.state.scheduler_service = WindowSchedulerService(
         policy_service=data_access_policy_service,
         orchestration_service=app.state.orchestration_service,
@@ -257,6 +266,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.local_llm_gateway = LocalAIGatewayService()
     from app.backtesting.service import BacktestingService
+    from app.paper_trading.refresh import refresh_paper_accounts
     from app.paper_trading.service import PaperTradingService
     from app.risk.service import RiskManagementService
     from app.security.service import SecurityService
@@ -321,6 +331,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_client=redis_client,
     )
     app.state.agent_bootstrap.surveillance_service = app.state.surveillance_service
+    tick = settings.SCHEDULER_TICK_INTERVAL_SECONDS
+    app.state.agent_bootstrap.add_job(
+        "check waiting paper orders",
+        tick,
+        lambda: refresh_paper_accounts(db_session_factory, app.state.paper_trading_service),
+    )
+    app.state.agent_bootstrap.add_job("save failed events", tick, dead_letter_store.retry_unsaved)
+    if settings.FRANKFURTER_ENABLED:
+        app.state.agent_bootstrap.add_job(
+            "update exchange rates",
+            15 * 60,
+            lambda: update_fx_rates(
+                db_session_factory,
+                provider=frankfurter_provider,
+                settings=settings,
+                policy_service=data_access_policy_service,
+            ),
+        )
     await app.state.agent_bootstrap.start()
 
     app.state.live_trade_feeds = LiveTradeFeedService(

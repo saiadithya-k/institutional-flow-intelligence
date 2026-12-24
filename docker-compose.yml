@@ -21,6 +21,33 @@ services:
     networks:
       - ifi_network
 
+  backup:
+    image: timescale/timescaledb:latest-pg16
+    container_name: ifi_backup
+    restart: unless-stopped
+    init: true
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-ifi_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-ifi_dev_password}
+      PGDATABASE: ${POSTGRES_DB:-ifi_db}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - ./docker/backup.sh:/backup.sh:ro
+      - ${BACKUP_DIR:-backup_data}:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /backups -maxdepth 1 -name 'ifi_auto_*.dump' -mmin -1560)\""]
+      interval: 5m
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ifi_network
+
   redis:
     image: redis:7-alpine
     container_name: ifi_redis
@@ -90,6 +117,7 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  backup_data:
 
 networks:
   ifi_network:

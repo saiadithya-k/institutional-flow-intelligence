@@ -15,6 +15,10 @@ import { PAPER_EXCHANGES } from "@/lib/paperExchanges";
 import { apiRequest } from "@/services/apiClient";
 import { ApiError, PaperAccountItem } from "@/types/api";
 
+// The server checks waiting orders and position values every 30 seconds.
+const REFRESH_MS = 30_000;
+const WAITING = ["PENDING_TRIGGER", "PARTIALLY_FILLED"];
+
 export const PaperTradingPage: React.FC = () => {
   const qc = useQueryClient();
   const { pushToast } = useToast();
@@ -45,6 +49,7 @@ export const PaperTradingPage: React.FC = () => {
     queryKey: ["paper-perf", activeId],
     queryFn: ({ signal }) => apiRequest<Record<string, unknown>>(`/paper/accounts/${activeId}/performance`, { signal }),
     enabled: Boolean(activeId),
+    refetchInterval: REFRESH_MS,
   });
 
   const positionsQ = useQuery({
@@ -52,13 +57,25 @@ export const PaperTradingPage: React.FC = () => {
     queryFn: ({ signal }) =>
       apiRequest<{ items: Array<Record<string, unknown>> }>(`/paper/accounts/${activeId}/positions`, { signal }),
     enabled: Boolean(activeId),
+    refetchInterval: REFRESH_MS,
   });
+
+  const ordersQ = useQuery({
+    queryKey: ["paper-orders", activeId],
+    queryFn: ({ signal }) =>
+      apiRequest<{ items: Array<Record<string, unknown>> }>(`/paper/accounts/${activeId}/orders`, { signal }),
+    enabled: Boolean(activeId),
+    refetchInterval: REFRESH_MS,
+  });
+  const orders = ordersQ.data?.items ?? [];
+  const waitingOrders = orders.filter((o) => WAITING.includes(String(o.status)));
 
   const tradesQ = useQuery({
     queryKey: ["paper-trades", activeId],
     queryFn: ({ signal }) =>
       apiRequest<{ items: Array<Record<string, unknown>> }>(`/paper/accounts/${activeId}/trades`, { signal }),
     enabled: Boolean(activeId),
+    refetchInterval: REFRESH_MS,
   });
 
   const ledgerQ = useQuery({
@@ -66,6 +83,7 @@ export const PaperTradingPage: React.FC = () => {
     queryFn: ({ signal }) =>
       apiRequest<{ items: Array<Record<string, unknown>> }>(`/paper/accounts/${activeId}/ledger`, { signal }),
     enabled: Boolean(activeId),
+    refetchInterval: REFRESH_MS,
   });
 
   const reconstructQ = useQuery({
@@ -87,6 +105,25 @@ export const PaperTradingPage: React.FC = () => {
     onError: (err) => pushToast({ title: "Failed", description: err instanceof ApiError ? err.message : "Error" }),
   });
 
+  const refreshAccount = () => {
+    void qc.invalidateQueries({ queryKey: ["paper-accounts"] });
+    for (const key of ["perf", "orders", "positions", "trades", "ledger", "reconstruct"]) {
+      void qc.invalidateQueries({ queryKey: [`paper-${key}`, activeId] });
+    }
+  };
+
+  const cancelMut = useMutation({
+    mutationFn: (orderId: string) => apiRequest(`/paper/orders/${orderId}/cancel`, { method: "POST" }),
+    onSuccess: () => {
+      refreshAccount();
+      pushToast({ title: "Order Cancelled", description: "The rest of this order will not be filled." });
+    },
+    onError: (err) => {
+      refreshAccount();
+      pushToast({ title: "Order Not Cancelled", description: err instanceof ApiError ? err.message : "Failed" });
+    },
+  });
+
   const orderMut = useMutation({
     // The server sets the market price. A new key per click stops a resent request from filling twice.
     mutationFn: (idempotencyKey: string) =>
@@ -105,12 +142,7 @@ export const PaperTradingPage: React.FC = () => {
       }),
     onSuccess: (res) => {
       setLastOrderOutcome(res);
-      void qc.invalidateQueries({ queryKey: ["paper-accounts"] });
-      void qc.invalidateQueries({ queryKey: ["paper-perf", activeId] });
-      void qc.invalidateQueries({ queryKey: ["paper-positions", activeId] });
-      void qc.invalidateQueries({ queryKey: ["paper-trades", activeId] });
-      void qc.invalidateQueries({ queryKey: ["paper-ledger", activeId] });
-      void qc.invalidateQueries({ queryKey: ["paper-reconstruct", activeId] });
+      refreshAccount();
       pushToast({ title: "Simulated Order Processed", description: `Lifecycle: ${String(res.status ?? "RECORDED")}` });
     },
     onError: (err) => pushToast({ title: "Order Not Placed", description: err instanceof ApiError ? err.message : "Failed" }),
@@ -172,6 +204,7 @@ export const PaperTradingPage: React.FC = () => {
             onChange={setTab}
             tabs={[
               { id: "positions", label: "Positions", count: positionsQ.data?.items.length ?? 0 },
+              { id: "orders", label: "Waiting Orders", count: waitingOrders.length },
               { id: "trades", label: "Simulated Fills", count: tradesQ.data?.items.length ?? 0 },
               { id: "ledger", label: "Cash Ledger", count: ledgerQ.data?.items.length ?? 0 },
               { id: "reconstruct", label: "Integrity & Performance" },
@@ -186,12 +219,39 @@ export const PaperTradingPage: React.FC = () => {
                 { key: "sym", header: "Symbol", render: (r) => <span className="font-mono text-[#f19b65]">{String(r.symbol ?? "—")}</span> },
                 { key: "qty", header: "Qty", align: "right", render: (r) => <span>{String(r.quantity ?? 0)}</span> },
                 { key: "avg", header: "Avg Entry", align: "right", render: (r) => <span>{String(r.avg_entry_price ?? "—")}</span> },
+                { key: "last", header: "Last Price", align: "right", render: (r) => <span>{String(r.last_reference_price ?? "—")}</span> },
+                { key: "upnl", header: "Unrealized P&L", align: "right", render: (r) => <span className={Number(r.unrealized_pnl) >= 0 ? "text-[#3ee08f]" : "text-[#f26b6b]"}>{Number(r.unrealized_pnl ?? 0).toFixed(2)}</span> },
               ]}
               rows={positionsQ.data?.items ?? []}
               rowKey={(r) => String(r.symbol ?? Math.random())}
               emptyKind="zero"
               emptyTitle="0 Open Positions"
               emptyDescription="No simulated positions held in this paper account."
+            />
+          ) : tab === "orders" ? (
+            <DataTable
+              columns={[
+                { key: "sym", header: "Symbol", render: (r) => <span className="font-mono">{String(r.symbol ?? "—")}</span> },
+                { key: "side", header: "Side", render: (r) => <Badge tone={r.side === "BUY" ? "positive" : "negative"}>{String(r.side ?? "—")}</Badge> },
+                { key: "type", header: "Type", render: (r) => <span>{r.order_type === "STOP_LOSS" ? "Stop-loss" : "Limit"}</span> },
+                { key: "px", header: "Waiting For", align: "right", render: (r) => <span>{String(r.limit_price ?? r.stop_price ?? "—")}</span> },
+                { key: "qty", header: "Filled", align: "right", render: (r) => <span>{Number(r.filled_quantity ?? 0)} / {Number(r.quantity ?? 0)}</span> },
+                {
+                  key: "cancel",
+                  header: "",
+                  align: "right",
+                  render: (r) => (
+                    <Button size="sm" variant="secondary" disabled={cancelMut.isPending} onClick={() => cancelMut.mutate(String(r.order_id))}>
+                      Cancel
+                    </Button>
+                  ),
+                },
+              ]}
+              rows={waitingOrders}
+              rowKey={(r) => String(r.order_id)}
+              emptyKind="zero"
+              emptyTitle="0 Waiting Orders"
+              emptyDescription="Limit and stop-loss orders wait here until the market reaches their price."
             />
           ) : tab === "trades" ? (
             <DataTable
@@ -279,7 +339,7 @@ export const PaperTradingPage: React.FC = () => {
                   <Input label="Limit Price (optional)" type="number" min={0} placeholder="Market order" value={limitPrice} onChange={(e) => setLimitPrice(e.target.value)} />
                 </div>
                 <p className="text-[11px] text-[#857e76]">
-                  Orders fill at the latest market price saved by the server. Without a recent price, the order is not placed.
+                  Orders fill at the latest market price saved by the server. Without a recent price, the order is not placed. A limit order waits until the market reaches its price.
                 </p>
                 <Button onClick={() => orderMut.mutate(crypto.randomUUID())} disabled={orderMut.isPending || !(Number(orderQty) > 0)} className="w-full">
                   {orderMut.isPending ? "Simulating..." : "Submit Simulated Paper Order"}
