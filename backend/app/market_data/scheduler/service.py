@@ -128,7 +128,8 @@ class WindowSchedulerService:
                 job, is_new_job = self.window_manager.register_job_idempotent(
                     SchedulerJobRecord(job_id=job_id, window_id=assignment.window.window_id)
                 )
-                if is_new_job:
+                # A failed event may be sent again, for example from the dead-letter queue.
+                if is_new_job or job.status == SchedulerJobStatus.FAILED:
                     ctx = PipelineExecutionContext(
                         event_id=envelope.event_id,
                         correlation_id=envelope.correlation_id,
@@ -145,12 +146,18 @@ class WindowSchedulerService:
                         data_classification=envelope.data_classification,
                         access_scope=envelope.access_scope,
                     )
-                    run = await self.orchestration.run_pipeline(
-                        context=ctx,
-                        initial_payload=envelope.payload,
-                        persist=persist,
-                        publish_event=False,
-                    )
+                    try:
+                        run = await self.orchestration.run_pipeline(
+                            context=ctx,
+                            initial_payload=envelope.payload,
+                            persist=persist,
+                            publish_event=False,
+                        )
+                    except Exception:
+                        self.window_manager._jobs[job_id] = job.model_copy(
+                            update={"status": SchedulerJobStatus.FAILED}
+                        )
+                        raise
                     failed = run.state in (PipelineState.FAILED, PipelineState.PARTIALLY_FAILED)
                     self.window_manager._jobs[job_id] = job.model_copy(
                         update={

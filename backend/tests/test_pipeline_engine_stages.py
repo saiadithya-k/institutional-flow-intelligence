@@ -6,6 +6,7 @@ and the database tests run only against a database whose name ends in `_test`.
 
 from datetime import datetime, timedelta, timezone
 import os
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -27,10 +28,15 @@ from app.market_data.leaderboards.models import (
 )
 from app.market_data.orchestration.engine_stages import SYNTHETIC_FLAG, PipelineEngines
 from app.market_data.orchestration.enums import PipelineStageName, PipelineState, StageState
-from app.market_data.orchestration.models import MarketPipelineRun, PipelineStateSnapshot
+from app.market_data.orchestration.models import (
+    MarketPipelineRun,
+    MarketPipelineStageRun,
+    PipelineStateSnapshot,
+)
 from app.market_data.orchestration.schemas import PipelineExecutionContext
 from app.market_data.orchestration.service import IntelligencePipelineService
 from app.market_data.orchestration.state_store import restore_engines, save_state
+from app.market_data.replay.enums import ReplayState
 from app.market_data.scheduler.service import WindowSchedulerService
 from app.market_data.signals.enums import SignalLifecycleStatus
 from app.market_data.signals.models import MarketFlowSignal
@@ -403,3 +409,102 @@ def test_replays_do_not_share_the_live_engines(client: TestClient) -> None:
     assert len(engines) == 3
     assert first.session_factory is None
     assert isinstance(state.monitoring_service, PipelineMonitoringService)
+
+
+def _envelope(payload: dict) -> StandardEventEnvelope:
+    return StandardEventEnvelope(
+        event_id=str(uuid4()),
+        event_type="market.trade",
+        producer="BINANCE",
+        provider_code="BINANCE",
+        market="CRYPTO",
+        occurred_at=datetime.fromisoformat(payload["source_timestamp"]),
+        idempotency_key=str(uuid4()),
+        payload=payload,
+    )
+
+
+@needs_test_db
+async def test_a_trade_that_failed_to_save_can_be_retried(db, monkeypatch) -> None:
+    svc = _service(db)
+    sched = WindowSchedulerService(policy_service=svc.policy_service, orchestration_service=svc)
+    env = _envelope(_payload("TEST-A", 0, 0))
+
+    async def broken(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionError("database is down")
+
+    async def send() -> None:
+        await sched.process_incoming_event(envelope=env, publish_event=False, raise_on_failure=True)
+
+    with monkeypatch.context() as m:
+        # First only the trade fails to save, then the run record fails too.
+        m.setattr(type(svc.engines.trade_flow), "process_trade", broken)
+        with pytest.raises(PermanentDeliveryError):
+            await send()
+        m.setattr(svc, "_persist_run", broken)
+        with pytest.raises(ConnectionError):
+            await send()
+    await send()
+
+    [window] = svc.engines.order_flow.aggregator.list_aggregates(timeframe="1m")
+    assert window.total_trade_count == 1
+    async with db() as s:
+        assert await s.scalar(select(func.count()).select_from(TradeFlowObservation)) == 1
+
+
+@needs_test_db
+async def test_a_window_that_failed_to_save_is_still_scored_on_retry(db, monkeypatch) -> None:
+    svc = _service(db)
+    for n in range(8):
+        p = _payload("TEST-A", 0, n)
+        await svc.run_pipeline(context=_ctx(p), initial_payload=p, persist=True)
+    closing = _payload("TEST-A", 1, 0)
+
+    async def broken(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionError("database is down")
+
+    with monkeypatch.context() as m:
+        m.setattr(type(svc.engines.order_flow), "save_aggregate", broken)
+        failed = await svc.run_pipeline(context=_ctx(closing), initial_payload=closing, persist=True)
+    assert failed.state == PipelineState.PARTIALLY_FAILED
+    retried = await svc.run_pipeline(context=_ctx(closing), initial_payload=closing, persist=True)
+    assert retried.state == PipelineState.COMPLETED
+    async with db() as s:
+        assert await s.scalar(select(func.count()).select_from(MarketFlowAggregate)) == 1
+        orphans = await s.scalar(
+            select(func.count())
+            .select_from(MarketPipelineStageRun)
+            .where(MarketPipelineStageRun.pipeline_run_id.not_in(select(MarketPipelineRun.id)))
+        )
+        assert orphans == 0
+
+
+async def test_a_personal_trade_does_not_make_the_shared_one_a_duplicate() -> None:
+    svc = _service()
+    p = _payload("TEST-A", 0, 0)
+    personal = _ctx(
+        p,
+        event_id="personal-event",
+        access_scope=DataAccessScope.PERSONAL,
+        data_classification=DataClassification.PERSONAL_RESTRICTED,
+    )
+    await svc.run_pipeline(context=personal, initial_payload=p)
+    await svc.run_pipeline(context=_ctx(p), initial_payload=p)
+    [window] = svc.engines.order_flow.aggregator.list_aggregates(timeframe="1m")
+    assert window.total_trade_count == 1
+
+
+async def test_restarted_and_cancelled_replays_drop_their_old_engines(client: TestClient, monkeypatch) -> None:
+    replay = client.app.state.replay_service
+    replay_id = uuid4()
+    job = SimpleNamespace(state=ReplayState.FAILED, completed_at=None)
+    monkeypatch.setattr(replay, "_require_job", lambda _id: job)
+
+    async def no_run(_id, **_kwargs):
+        return job
+
+    monkeypatch.setattr(replay, "execute_job", no_run)
+    for action in (replay.restart_job, replay.cancel_job):
+        old = replay._orchestration_for(replay_id)
+        await action(replay_id)
+        assert replay._orchestration_for(replay_id) is not old

@@ -325,6 +325,10 @@ class _EngineStages:
             raise PermanentStageError(f"Invalid event fields: {', '.join(fields)}") from exc
 
     async def data_quality(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
+        if _is_personal(ctx):
+            # The engines and several of their tables are shared, so personal trades stay out. This
+            # includes the quality check: it would report the same shared trade as a duplicate.
+            raise StageNotApplicable("Personal trade flow is not run through the shared engines.")
         event = bag[PipelineStageName.INGESTION_EVENT.value]
         if event["kind"] == "other":
             raise StageNotApplicable("Event carries no trade or quote to check.")
@@ -338,9 +342,6 @@ class _EngineStages:
         return {"result": result}
 
     async def classification(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
-        if _is_personal(ctx):
-            # The engines and several of their tables are shared, so personal trades stay out.
-            raise StageNotApplicable("Personal trade flow is not run through the shared engines.")
         quality = bag[PipelineStageName.DATA_QUALITY.value]["result"]
         if quality.outcome not in _ACCEPTED:
             reasons = ", ".join(r.value for r in quality.reason_codes)
@@ -379,7 +380,7 @@ class _EngineStages:
 
     async def order_flow(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
         classified = bag[PipelineStageName.TRADE_CLASSIFICATION.value]
-        svc, persist = _bind(self.e.order_flow, bag)
+        svc, _ = _bind(self.e.order_flow, bag)
         closed: list[_ClosedWindow] = []
         cutoff: datetime | None = None
         for tf in SUPPORTED_TIMEFRAMES:
@@ -388,7 +389,7 @@ class _EngineStages:
                 timeframe=tf,
                 market=ctx.market.strip().upper(),
                 requested_scope=ctx.access_scope,
-                # Open windows can be rebuilt from the saved trades, so only closed ones are saved.
+                # Open windows can be rebuilt from the saved trades. The next stage saves closed ones.
                 persist=False,
                 publish_event=False,
             )
@@ -403,15 +404,17 @@ class _EngineStages:
             )
             if done is not None:
                 closed.append(done)
-        if persist:
-            for item in closed:
-                await svc.save_aggregate(item.aggregate)
         return {"closed": closed, "cutoff": cutoff}
 
     async def detection(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
         flow = bag[PipelineStageName.ORDER_FLOW_ANALYTICS.value]
         if not flow["closed"]:
             raise StageNotApplicable("No time window closed on this trade.")
+        # Saved here, not in the previous stage: that stage counts the trade, so it cannot be retried.
+        order_flow, persist = _bind(self.e.order_flow, bag)
+        if persist:
+            for item in flow["closed"]:
+                await order_flow.save_aggregate(item.aggregate)
         currency = bag[PipelineStageName.TRADE_CLASSIFICATION.value]["currency"]
         aggregator = self.e.order_flow.aggregator
         svc, persist = _bind(self.e.institutional, bag)

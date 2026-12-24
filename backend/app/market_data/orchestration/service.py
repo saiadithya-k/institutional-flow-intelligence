@@ -224,13 +224,14 @@ class IntelligencePipelineService:
                 },
             )
         )
-        await session.execute(stmt)
+        # A retried event keeps its first saved run row, so link the stages to that row's id.
+        run_id = (await session.execute(stmt.returning(run_table.id))).scalar_one()
 
         for st in run.stages:
             session.add(
                 st_table(
                     id=st.stage_run_id,
-                    pipeline_run_id=run.pipeline_run_id,
+                    pipeline_run_id=run_id,
                     stage_name=st.stage_name.value,
                     state=st.state.value,
                     idempotency_key=st.idempotency_key,

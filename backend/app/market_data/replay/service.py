@@ -586,6 +586,7 @@ class HistoricalReplayService:
         job = self._require_job(replay_id)
         prev = job.state
         job.state = ReplayState.CANCELLED
+        self._replay_orchestrations.pop(replay_id, None)
         job.completed_at = datetime.now(timezone.utc)
         self._record_audit(
             replay_id=replay_id,
@@ -602,6 +603,8 @@ class HistoricalReplayService:
         prev = job.state
         self._processed_keys = {k for k in self._processed_keys if k[0] != replay_id}
         self._results[replay_id] = []
+        # The old engines remember the first attempt's trades and would treat them as duplicates.
+        self._replay_orchestrations.pop(replay_id, None)
         job.processed_count = 0
         job.failed_count = 0
         job.failure_reason = None
