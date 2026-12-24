@@ -83,8 +83,10 @@ class VolumeOrderFlowAggregator:
         )
         w_key = (trade.provider_code, trade.provider_instrument_key, timeframe, w_start)
         bucket = self._window_trades.setdefault(w_key, [])
+        in_order = not bucket or trade.source_timestamp >= bucket[-1].source_timestamp
         bucket.append(trade)
-        bucket.sort(key=lambda x: x.source_timestamp)
+        if not in_order:
+            bucket.sort(key=lambda x: x.source_timestamp)
 
         cvd_state, is_late = self.cvd_tracker.apply_trade(
             trade,
@@ -96,14 +98,18 @@ class VolumeOrderFlowAggregator:
         if is_late:
             self.metrics.late_events_processed += 1
 
+        # An in-order trade only adds to the running totals. Re-adding the whole window each time
+        # gets slower with every trade, which matters for the 1d window.
+        previous = self._windows.get(w_key) if in_order else None
         agg = self._build_aggregate(
             w_key=w_key,
             w_end=w_end,
             market=market,
-            trades=bucket,
+            trades=[trade] if previous is not None else bucket,
             cvd_vol=cvd_state.cvd_volume,
             cvd_val=cvd_state.cvd_value,
             status=AggregateStatus.PROVISIONAL if is_late else AggregateStatus.OPEN,
+            base=previous,
         )
         self._windows[w_key] = agg
         self.metrics.eligible_trades_processed += 1
@@ -112,6 +118,29 @@ class VolumeOrderFlowAggregator:
             self._total_latency_ms / self.metrics.eligible_trades_processed, 3
         )
         return agg
+
+    def trades_in(self, window: MarketFlowAggregateSchema) -> list[TradeFlowClassificationResult]:
+        """Return the trades counted in a window, oldest first."""
+        key = (
+            window.provider_code,
+            window.provider_instrument_key,
+            window.timeframe,
+            window.window_start,
+        )
+        return list(self._window_trades.get(key, []))
+
+    def restore_window(self, window: MarketFlowAggregateSchema) -> bool:
+        """Add a saved window as history. Returns False if that window is already loaded."""
+        key = (
+            window.provider_code,
+            window.provider_instrument_key,
+            window.timeframe,
+            window.window_start,
+        )
+        if key in self._windows:
+            return False
+        self._windows[key] = window
+        return True
 
     def finalize_window(
         self,
@@ -180,11 +209,17 @@ class VolumeOrderFlowAggregator:
         cvd_vol: Decimal,
         cvd_val: Decimal,
         status: AggregateStatus,
+        base: MarketFlowAggregateSchema | None = None,
     ) -> MarketFlowAggregateSchema:
+        """Build a window from its trades, or add `trades` to the totals already in `base`."""
         provider_code, inst_key, timeframe, w_start = w_key
         buy_cnt = sell_cnt = unk_cnt = 0
         buy_qty = sell_qty = unk_qty = Decimal("0")
         buy_val = sell_val = unk_val = Decimal("0")
+        if base is not None:
+            buy_cnt, sell_cnt, unk_cnt = base.buy_trade_count, base.sell_trade_count, base.unknown_trade_count
+            buy_qty, sell_qty, unk_qty = base.buy_quantity, base.sell_quantity, base.unknown_quantity
+            buy_val, sell_val, unk_val = base.buy_trade_value, base.sell_trade_value, base.unknown_trade_value
 
         for t in trades:
             if t.aggressor_side == AggressorSide.BUY_INITIATED:
@@ -215,6 +250,8 @@ class VolumeOrderFlowAggregator:
             self.metrics.reconciliation_warnings += len(delta.reconciliation_warnings)
 
         prices = [t.trade_price for t in trades]
+        if base is not None and base.open_price is not None:
+            prices = [base.open_price, base.high_price, base.low_price, *prices]
         coverage = (
             round(float(delta.classified_quantity / delta.total_quantity), 4)
             if delta.total_quantity > Decimal("0")

@@ -267,6 +267,19 @@ class FlowStrengthScoringEngine:
         self._history.append(result)
         return result
 
+    def restore(self, result: FlowStrengthScoreResult) -> None:
+        """Load a saved latest score, including the values later scores are compared with."""
+        key = (result.provider_code, result.provider_instrument_key, result.timeframe)
+        self._latest_scores[key] = result
+        self._history.append(result)
+        if result.smoothed_buying_strength is not None:
+            self.stability._state[key] = {
+                "buying": result.smoothed_buying_strength,
+                "selling": result.smoothed_selling_strength or 0.0,
+                "intensity": result.smoothed_activity_intensity or 0.0,
+                "net_bias": result.net_directional_bias,
+            }
+
     def list_latest_scores(self) -> list[FlowStrengthScoreResult]:
         return list(self._latest_scores.values())
 

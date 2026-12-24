@@ -1,14 +1,21 @@
 """Fail-closed service connecting M2.3.1-M2.3.8 engines with isolated DB & Redis events."""
 
+import asyncio
+from contextlib import AsyncExitStack
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent_framework.events import AgentEvent, EventType
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
+from app.market_data.orchestration.engine_stages import (
+    RUN_SESSION_KEY,
+    PipelineEngines,
+    build_engine_stage_registry,
+)
 from app.market_data.orchestration.enums import (
     PipelineStageName,
     PipelineState,
@@ -30,7 +37,10 @@ from app.market_data.orchestration.stage_registry import StageRegistry
 
 
 def build_default_stage_registry() -> StageRegistry:
-    """Register thin adapter handlers for all 10 stages (never duplicating engine math)."""
+    """Placeholder handlers that do no analysis, for testing the orchestrator on its own.
+
+    The running app uses `build_engine_stage_registry` instead.
+    """
     reg = StageRegistry()
     for st in PipelineStageName:
         async def _default_handler(
@@ -54,12 +64,22 @@ class IntelligencePipelineService:
         orchestrator: IntelligencePipelineOrchestrator | None = None,
         session: AsyncSession | None = None,
         redis_client: Any = None,
+        engines: PipelineEngines | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> None:
         self.policy_service = policy_service
+        self.engines = engines
         self.orchestrator = orchestrator or IntelligencePipelineOrchestrator(
-            stage_registry=build_default_stage_registry()
+            stage_registry=(
+                build_engine_stage_registry(engines)
+                if engines is not None
+                else build_default_stage_registry()
+            )
         )
         self.session = session
+        self.session_factory = session_factory
+        # The engines hold shared state between stages, so their runs go one at a time.
+        self._engine_lock = asyncio.Lock()
         self.redis = redis_client
         self._published_keys: set[str] = set()
         self.published_events: int = 0
@@ -100,13 +120,49 @@ class IntelligencePipelineService:
                 is_personal=is_personal,
             )
 
-        run = await self.orchestrator.execute(context=context, initial_payload=initial_payload)
-
-        if persist and self.session is not None:
-            await self._persist_run(run, is_personal=is_personal)
+        if self.engines is None:
+            run = await self.orchestrator.execute(context=context, initial_payload=initial_payload)
+            if persist and self.session is not None:
+                await self._persist_run(run, is_personal=is_personal)
+        else:
+            run = await self._run_with_engines(
+                context, initial_payload, persist=persist, is_personal=is_personal
+            )
         if publish_event and self.redis is not None:
             await self._publish_run_events(run, is_personal=is_personal)
         return run
+
+    async def _run_with_engines(
+        self,
+        context: PipelineExecutionContext,
+        initial_payload: dict[str, Any] | None,
+        *,
+        persist: bool,
+        is_personal: bool,
+    ) -> PipelineRunRecord:
+        payload = {k: v for k, v in (initial_payload or {}).items() if k != RUN_SESSION_KEY}
+        async with self._engine_lock, AsyncExitStack() as stack:
+            session = self.session
+            if persist and session is None and self.session_factory is not None:
+                session = await stack.enter_async_context(self.session_factory())
+            if persist and session is not None:
+                payload[RUN_SESSION_KEY] = session
+            run = await self.orchestrator.execute(context=context, initial_payload=payload)
+            # A repeated event returns the earlier run, which is already saved.
+            is_new = run.pipeline_run_id == context.pipeline_run_id
+            if persist and session is not None and is_new and self._worth_saving(run):
+                await session.rollback()  # Clears a transaction left broken by a failed stage.
+                await self._persist_run(run, is_personal=is_personal, session=session)
+            return run
+
+    @staticmethod
+    def _worth_saving(run: PipelineRunRecord) -> bool:
+        """Skip run records for trades that only updated an open window; the trade itself is saved."""
+        states = {s.stage_name: s.state for s in run.stages}
+        return (
+            run.state in (PipelineState.FAILED, PipelineState.PARTIALLY_FAILED)
+            or states.get(PipelineStageName.INSTITUTIONAL_DETECTION) == StageState.COMPLETED
+        )
 
     async def resume_run(
         self,
@@ -127,8 +183,11 @@ class IntelligencePipelineService:
             await self._publish_run_events(run, is_personal=is_personal)
         return run
 
-    async def _persist_run(self, run: PipelineRunRecord, *, is_personal: bool) -> None:
-        assert self.session is not None
+    async def _persist_run(
+        self, run: PipelineRunRecord, *, is_personal: bool, session: AsyncSession | None = None
+    ) -> None:
+        session = session or self.session
+        assert session is not None
         run_table = PersonalPipelineRun if is_personal else MarketPipelineRun
         run_uq = "uq_p_mkt_pipe_idem" if is_personal else "uq_mkt_pipe_idem"
         st_table = PersonalPipelineStageRun if is_personal else MarketPipelineStageRun
@@ -165,10 +224,10 @@ class IntelligencePipelineService:
                 },
             )
         )
-        await self.session.execute(stmt)
+        await session.execute(stmt)
 
         for st in run.stages:
-            self.session.add(
+            session.add(
                 st_table(
                     id=st.stage_run_id,
                     pipeline_run_id=run.pipeline_run_id,
@@ -183,7 +242,7 @@ class IntelligencePipelineService:
                     skip_reason=st.skip_reason,
                 )
             )
-        await self.session.commit()
+        await session.commit()
 
     async def _publish_run_events(self, run: PipelineRunRecord, *, is_personal: bool) -> None:
         ctx = run.context

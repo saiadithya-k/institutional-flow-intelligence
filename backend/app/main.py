@@ -34,13 +34,16 @@ from app.market_data.flow.service import TradeFlowClassificationService
 from app.market_data.flow_scoring.service import FlowStrengthScoringService
 from app.market_data.institutional.service import InstitutionalActivityService
 from app.market_data.leaderboards.service import LeaderboardRankingService
+from app.market_data.orchestration.engine_stages import PipelineEngines
 from app.market_data.orchestration.service import IntelligencePipelineService
+from app.market_data.orchestration.state_store import restore_engines, save_state
 from app.fundamental.evidence import EvidenceIntelligenceService
 from app.fundamental.llm import LocalAIGatewayService
 from app.fundamental.service import FundamentalDataService
 from app.monitoring.service import PipelineMonitoringService
 from app.market_data.replay.service import HistoricalReplayService
 from app.market_data.scheduler.service import WindowSchedulerService
+from app.market_data.signals.schemas import FlowSignalRecord
 from app.market_data.signals.service import InstitutionalFlowSignalService
 from app.market_data.providers.upstox.provider import UpstoxProvider
 from app.market_data.providers.upstox.websocket import UpstoxWebSocketManager
@@ -164,9 +167,49 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.signal_service = InstitutionalFlowSignalService(
         policy_service=data_access_policy_service,
     )
+    allow_synthetic = settings.APP_ENV == "testing"
+    pipeline_engines = PipelineEngines(
+        quality=app.state.quality_engine,
+        trade_flow=app.state.trade_flow_service,
+        order_flow=app.state.order_flow_analytics_service,
+        institutional=app.state.institutional_activity_service,
+        flow_strength=app.state.flow_strength_service,
+        confirmation=app.state.confirmation_service,
+        aggregation=app.state.aggregation_service,
+        leaderboard=app.state.leaderboard_service,
+        signals=app.state.signal_service,
+        allow_synthetic=allow_synthetic,
+    )
+    try:
+        restored = await restore_engines(db_session_factory, pipeline_engines)
+        logger.info("Restored saved pipeline results: %s", restored)
+    except Exception as exc:
+        logger.warning(
+            "Saved pipeline results were not restored (is the database migrated?): %s", exc
+        )
+
+    async def _save_signal_change(signals: list[FlowSignalRecord]) -> None:
+        async with db_session_factory() as signal_session:
+            await app.state.signal_service.with_session(signal_session)._persist_signals(
+                signals, is_personal=False
+            )
+            await save_state(signal_session, signals)
+
+    app.state.signal_service.save_hook = _save_signal_change
     app.state.orchestration_service = IntelligencePipelineService(
         policy_service=data_access_policy_service,
+        engines=pipeline_engines,
+        session_factory=db_session_factory,
     )
+
+    def _new_replay_pipeline() -> IntelligencePipelineService:
+        return IntelligencePipelineService(
+            policy_service=data_access_policy_service,
+            engines=PipelineEngines.create(
+                data_access_policy_service, allow_synthetic=allow_synthetic
+            ),
+        )
+
     app.state.event_backbone_service = EventBackboneService(
         redis_client=redis_client,
         policy_service=data_access_policy_service,
@@ -178,7 +221,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.replay_service = HistoricalReplayService(
         policy_service=data_access_policy_service,
-        orchestration_service=app.state.orchestration_service,
+        orchestration_factory=_new_replay_pipeline,
         live_backpressure=app.state.scheduler_service.backpressure,
         redis_client=redis_client,
     )

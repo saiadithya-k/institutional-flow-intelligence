@@ -17,7 +17,10 @@ from app.market_data.confirmation.enums import (
     TimeframeGroup,
 )
 from app.market_data.confirmation.explanations import build_confirmation_explanation
-from app.market_data.confirmation.lifecycle import ConfirmationLifecycleTracker
+from app.market_data.confirmation.lifecycle import (
+    ConfirmationLifecycleState,
+    ConfirmationLifecycleTracker,
+)
 from app.market_data.confirmation.schemas import (
     ConfirmationConfig,
     ConfirmationMetrics,
@@ -428,6 +431,22 @@ class MultiTimeframeConfirmationEngine:
         self._latest[(provider_code, instrument_key)] = result
         self._history.append(result)
         return result
+
+    def restore(self, result: MultiTimeframeConfirmationResult) -> None:
+        """Load a saved latest confirmation and its lifecycle."""
+        self._latest[(result.provider_code, result.provider_instrument_key)] = result
+        self._history.append(result)
+        state = ConfirmationLifecycleState(
+            first_detected_at=result.first_detected_at,
+            last_updated_at=result.last_updated_at,
+            direction=result.overall_direction,
+            strength=result.overall_confirmation_strength,
+            status=result.lifecycle_status,
+        )
+        state.consecutive_aligned_evaluations = result.consecutive_aligned_evaluations
+        state.direction_changes = result.direction_changes
+        state.history = list(result.lifecycle_history)
+        self.lifecycle._states[f"{result.provider_code}:{result.provider_instrument_key}"] = state
 
     def list_latest(self) -> list[MultiTimeframeConfirmationResult]:
         return list(self._latest.values())

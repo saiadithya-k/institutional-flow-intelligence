@@ -273,6 +273,9 @@ class InstitutionalActivityEngine:
                 expired.append(cand)
         return expired
 
+    def restore(self, candidate: InstitutionalActivityCandidateSchema) -> None:
+        self._candidates[candidate.candidate_key] = candidate
+
     def list_candidates(self) -> list[InstitutionalActivityCandidateSchema]:
         return list(self._candidates.values())
 

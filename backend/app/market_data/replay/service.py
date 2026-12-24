@@ -67,6 +67,7 @@ class HistoricalReplayService:
         *,
         policy_service: DataAccessPolicyService | None,
         orchestration_service: IntelligencePipelineService | None = None,
+        orchestration_factory: Callable[[], IntelligencePipelineService] | None = None,
         calendar: MarketCalendarResolver | None = None,
         version_registry: CalculationVersionRegistry | None = None,
         live_backpressure: BackpressureController | None = None,
@@ -77,6 +78,9 @@ class HistoricalReplayService:
         self.orchestration = orchestration_service or IntelligencePipelineService(
             policy_service=policy_service
         )
+        # Gives each replay its own engines, so old trades never mix with live results.
+        self._orchestration_factory = orchestration_factory
+        self._replay_orchestrations: dict[UUID, IntelligencePipelineService] = {}
         self.calendar = calendar or MarketCalendarResolver()
         self.version_registry = version_registry or CalculationVersionRegistry()
         self.resource_controller = ReplayResourceController(live_backpressure=live_backpressure)
@@ -96,6 +100,13 @@ class HistoricalReplayService:
     def register_historical_events(self, events: list[ReplayEventRecord]) -> None:
         """Seed or append persisted historical source events for replay."""
         self._event_store.extend(events)
+
+    def _orchestration_for(self, replay_id: UUID) -> IntelligencePipelineService:
+        if self._orchestration_factory is None:
+            return self.orchestration
+        if replay_id not in self._replay_orchestrations:
+            self._replay_orchestrations[replay_id] = self._orchestration_factory()
+        return self._replay_orchestrations[replay_id]
 
     def _is_personal(
         self,
@@ -449,7 +460,7 @@ class HistoricalReplayService:
                         access_scope=job.access_scope,
                         data_classification=job.data_classification,
                     )
-                    pipe_run = await self.orchestration.run_pipeline(
+                    pipe_run = await self._orchestration_for(replay_id).run_pipeline(
                         context=ctx,
                         initial_payload={**ev.payload, "is_replay": True, "replay_id": str(replay_id)},
                         persist=False,
@@ -527,6 +538,7 @@ class HistoricalReplayService:
                     else ReplayState.COMPLETED
                 )
                 job.completed_at = datetime.now(timezone.utc)
+                self._replay_orchestrations.pop(replay_id, None)
                 for p in self._partitions.get(replay_id, []):
                     p.status = PartitionStatus.COMPLETED
                     p.processed_count = p.event_count

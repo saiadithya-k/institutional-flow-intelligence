@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -185,13 +186,15 @@ class LeaderboardRankingService:
                 },
             )
         )
-        await self.session.execute(stmt)
+        # Another instrument may have saved this cutoff already: keep that row and replace its entries.
+        snapshot_id = (await self.session.execute(stmt.returning(snap_table.id))).scalar_one()
+        await self.session.execute(delete(entry_table).where(entry_table.snapshot_id == snapshot_id))
 
         for e in snap.entries:
             self.session.add(
                 entry_table(
                     id=uuid4(),
-                    snapshot_id=snap.snapshot_id,
+                    snapshot_id=snapshot_id,
                     leaderboard_id=snap.leaderboard_id,
                     entity_id=e.entity_id,
                     entity_type=e.entity_type,
@@ -220,7 +223,7 @@ class LeaderboardRankingService:
         self.session.add(
             MarketFlowLeaderboardHistory(
                 id=uuid4(),
-                snapshot_id=snap.snapshot_id,
+                snapshot_id=snapshot_id,
                 leaderboard_id=snap.leaderboard_id,
                 category=snap.category,
                 market=snap.market,

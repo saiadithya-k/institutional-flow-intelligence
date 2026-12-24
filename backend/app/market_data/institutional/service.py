@@ -89,6 +89,17 @@ class InstitutionalActivityService:
 
         return cand, evidence
 
+    async def expire_inactive(
+        self, *, now: datetime, persist: bool = True
+    ) -> list[InstitutionalActivityCandidateSchema]:
+        """Resolve shared candidates that have gone quiet, and save the change."""
+        expired = self.engine.expire_inactive(now=now)
+        if persist and self.session is not None:
+            for cand in expired:
+                if cand.data_classification != DataClassification.PERSONAL_RESTRICTED:
+                    await self._persist_candidate(cand, [], is_personal=False)
+        return expired
+
     async def _persist_candidate(
         self,
         cand: InstitutionalActivityCandidateSchema,
@@ -137,7 +148,8 @@ class InstitutionalActivityService:
                 "evidence_categories": stmt.excluded.evidence_categories,
             },
         )
-        await self.session.execute(stmt)
+        # A pattern that comes back reuses its saved row, so link the evidence to that row's id.
+        cand.candidate_id = (await self.session.execute(stmt.returning(model_cls.id))).scalar_one()
 
         for ev in evidence:
             self.session.add(

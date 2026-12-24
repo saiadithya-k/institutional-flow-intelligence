@@ -20,6 +20,10 @@ class PermanentStageError(Exception):
     """Non-retryable validation, schema, or entitlement failure."""
 
 
+class StageNotApplicable(Exception):
+    """The stage has nothing to do for this event. Later stages are skipped too; this is no failure."""
+
+
 class StageRegistry:
     """Maps PipelineStageName to async/sync execution handlers."""
 

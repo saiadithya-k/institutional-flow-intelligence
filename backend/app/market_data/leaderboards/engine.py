@@ -1,6 +1,6 @@
 """Deterministic LeaderboardRankingEngine for M2.3.7."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.entitlements.enums import DataClassification
 from app.market_data.aggregation.schemas import MarketAggregationResult
@@ -455,6 +455,21 @@ class LeaderboardRankingEngine:
             self.metrics.personal_snapshots_count += 1
         else:
             self.metrics.shared_snapshots_count += 1
+
+    def restore(self, snap: LeaderboardSnapshot) -> None:
+        """Load a saved snapshot, including the ranks later snapshots are compared with."""
+        lb_id = snap.leaderboard_id
+        self._latest_snapshots[lb_id] = snap
+        self._history.setdefault(lb_id, []).append(snap)
+        self.stability._previous_entries[lb_id] = {e.entity_id: e for e in snap.entries}
+        self.stability._tenure[lb_id] = {
+            e.entity_id: (
+                e.first_appeared_at,
+                snap.evaluation_cutoff - timedelta(seconds=e.time_at_current_rank_seconds),
+                e.consecutive_appearances,
+            )
+            for e in snap.entries
+        }
 
     def list_snapshots(self) -> list[LeaderboardSnapshot]:
         return list(self._latest_snapshots.values())

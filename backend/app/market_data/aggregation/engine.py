@@ -195,6 +195,15 @@ class SectorMarketAggregationEngine:
         self._history.append(mkt_res)
         return mkt_res
 
+    def restore_sector(self, result: SectorAggregationResult) -> None:
+        self._latest_sectors[
+            (result.provider_code, result.market, result.sector_id, result.timeframe)
+        ] = result
+
+    def restore_market(self, result: MarketAggregationResult) -> None:
+        self._latest_markets[(result.provider_code, result.market, result.timeframe)] = result
+        self._history.append(result)
+
     def list_sectors(self) -> list[SectorAggregationResult]:
         return list(self._latest_sectors.values())
 
