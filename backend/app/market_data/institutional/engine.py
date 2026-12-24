@@ -34,6 +34,9 @@ from app.market_data.institutional.sustained_flow import detect_sustained_flow
 from app.market_data.institutional.value_anomaly import detect_value_anomaly
 from app.market_data.institutional.volume_anomaly import detect_volume_anomaly
 
+# Latest status changes kept per candidate. The database keeps all of them.
+MAX_HISTORY_ENTRIES = 100
+
 
 class InstitutionalActivityEngine:
     """Runs all 7 deterministic detectors and manages candidate lifecycle state."""
@@ -192,6 +195,7 @@ class InstitutionalActivityEngine:
                         reason=reason,
                     )
                 )
+                del existing.history[:-MAX_HISTORY_ENTRIES]
                 candidate = existing
                 self.metrics.candidates_updated += 1
                 self._record_transition(new_status)

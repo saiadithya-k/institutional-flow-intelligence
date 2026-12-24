@@ -83,6 +83,7 @@ class InstitutionalFlowSignalEngine:
         """Load a saved signal. Call oldest first so the newest one per fingerprint is active."""
         self.lifecycle._by_id[signal.signal_id] = signal
         self.lifecycle._active_by_fp[signal.fingerprint] = signal
+        self.lifecycle.drop_old_signals()
         if signal.notification_status == NotificationStatus.DELIVERED:
             self.dedup._last_notified_at[signal.fingerprint] = signal.last_updated_at
 

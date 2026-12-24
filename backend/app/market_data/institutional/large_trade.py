@@ -97,7 +97,7 @@ def detect_large_trades(
         confidence_score=conf,
         confidence_category=cat,
         reason_codes=["LARGE_EXECUTION_DETECTED"],
-        supporting_references=[t.trade_fingerprint for t in large],
+        supporting_references=[t.trade_fingerprint for t in large[-100:]],
         metadata={
             "large_trade_count": len(large),
             "buy_large_qty": buy_large,

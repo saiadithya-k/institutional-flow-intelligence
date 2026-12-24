@@ -1,7 +1,9 @@
 """Deterministic WindowLifecycleManager with idempotent finalization & rebuild tracking."""
 
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
+from app.core.bounded import put_bounded
 from app.entitlements.enums import DataAccessScope, DataClassification
 from app.market_data.scheduler.calendars import MarketCalendarResolver
 from app.market_data.scheduler.enums import LateEventClassification, WindowState
@@ -15,6 +17,10 @@ from app.market_data.scheduler.schemas import (
     WindowRebuildRecord,
 )
 from app.market_data.scheduler.watermark import WatermarkTracker
+
+MAX_WINDOWS = 20_000
+MAX_JOBS = 50_000
+MAX_REBUILDS = 1_000
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -49,7 +55,7 @@ class WindowLifecycleManager:
         self.watermark_tracker = WatermarkTracker(self.config)
         self._windows: dict[str, ProcessingWindowRecord] = {}
         self._checkpoints: dict[str, WindowCheckpoint] = {}
-        self._rebuilds: list[WindowRebuildRecord] = []
+        self._rebuilds: deque[WindowRebuildRecord] = deque(maxlen=MAX_REBUILDS)
         self._jobs: dict[str, SchedulerJobRecord] = {}
         self.metrics = SchedulerMetrics()
 
@@ -126,7 +132,7 @@ class WindowLifecycleManager:
                 data_classification=data_classification,
                 access_scope=access_scope,
             )
-            self._windows[wid] = win
+            put_bounded(self._windows, wid, win, MAX_WINDOWS)
             self.metrics.windows_opened += 1
 
         lateness = self.watermark_tracker.classify_event(
@@ -211,7 +217,7 @@ class WindowLifecycleManager:
         self._windows[wid] = updated
         self.metrics.incremental_updates += 1
 
-        self._checkpoints[wid] = WindowCheckpoint(
+        checkpoint = WindowCheckpoint(
             window_id=wid,
             provider_code=updated.provider_code,
             market=updated.market,
@@ -221,6 +227,7 @@ class WindowLifecycleManager:
             watermark=wm,
             data_classification=data_classification,
         )
+        put_bounded(self._checkpoints, wid, checkpoint, MAX_WINDOWS)
 
         return EventAssignmentResult(
             window=updated,
@@ -272,7 +279,7 @@ class WindowLifecycleManager:
         existing = self._jobs.get(job.job_id)
         if existing is not None:
             return existing, False
-        self._jobs[job.job_id] = job
+        put_bounded(self._jobs, job.job_id, job, MAX_JOBS)
         return job, True
 
     def get_window(self, window_id: str) -> ProcessingWindowRecord | None:

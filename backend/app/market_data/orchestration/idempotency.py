@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from app.core.bounded import put_bounded
 from app.market_data.orchestration.enums import PipelineStageName
 from app.market_data.orchestration.schemas import (
     PipelineExecutionContext,
@@ -36,12 +37,6 @@ MAX_CACHED_RUNS = 5_000
 MAX_CACHED_STAGES = 20_000
 
 
-def _put_bounded(cache: dict[str, Any], key: str, value: Any, limit: int) -> None:
-    cache[key] = value
-    while len(cache) > limit:
-        del cache[next(iter(cache))]
-
-
 class PipelineIdempotencyStore:
     """Bounded in-memory idempotency cache for completed runs and stages."""
 
@@ -53,10 +48,10 @@ class PipelineIdempotencyStore:
         return self._completed_runs.get(key)
 
     def put_run(self, key: str, run: PipelineRunRecord) -> None:
-        _put_bounded(self._completed_runs, key, run, MAX_CACHED_RUNS)
+        put_bounded(self._completed_runs, key, run, MAX_CACHED_RUNS)
 
     def get_stage_output(self, key: str) -> dict[str, Any] | None:
         return self._completed_stages.get(key)
 
     def put_stage_output(self, key: str, output: dict[str, Any]) -> None:
-        _put_bounded(self._completed_stages, key, output, MAX_CACHED_STAGES)
+        put_bounded(self._completed_stages, key, output, MAX_CACHED_STAGES)

@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 import inspect
+import logging
 import time
 from typing import Any
 
@@ -16,6 +17,7 @@ from app.entitlements.policy import (
 from app.events_backbone.consumer_group import RedisStreamConsumerManager
 from app.events_backbone.enums import (
     DeliveryErrorClass,
+    DlqDisposition,
     EventProcessingState,
 )
 from app.events_backbone.envelope import (
@@ -38,6 +40,10 @@ EventHandler = Callable[
     [StandardEventEnvelope],
     Awaitable[dict[str, Any]] | dict[str, Any],
 ]
+
+logger = logging.getLogger(__name__)
+
+MAX_DLQ_RECORDS = 10_000
 
 
 class RetryableDeliveryError(Exception):
@@ -295,6 +301,14 @@ class ReliableEventProcessor:
             original_envelope=dict(raw_fields),
         )
         self.dlq_records.append(dlq)
+        if len(self.dlq_records) > MAX_DLQ_RECORDS:
+            # Drop a record that is already dealt with. If there is none, the oldest one goes.
+            drop = next(
+                (i for i, d in enumerate(self.dlq_records) if d.disposition != DlqDisposition.PENDING_REVIEW), 0
+            )
+            lost = self.dlq_records.pop(drop)
+            if lost.disposition == DlqDisposition.PENDING_REVIEW:
+                logger.warning("Dead-letter list is full; event %s can no longer be replayed.", lost.event_id)
         self.metrics.dlq_count += 1
 
         # Also publish to isolated Redis DLQ stream if Redis is available

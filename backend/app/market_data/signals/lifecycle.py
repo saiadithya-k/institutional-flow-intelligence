@@ -1,5 +1,6 @@
 """Deterministic signal lifecycle management with reactivation & immediate invalidation."""
 
+from collections import deque
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
@@ -18,6 +19,10 @@ _TERMINAL_STATES = {
     SignalLifecycleStatus.EXPIRED,
 }
 
+MAX_SIGNALS = 5_000
+# Latest status changes kept per signal. The database keeps all of them.
+MAX_HISTORY_ENTRIES = 100
+
 
 class SignalLifecycleManager:
     """Manages active & historical signals, deduplication by fingerprint, and state transitions."""
@@ -25,7 +30,19 @@ class SignalLifecycleManager:
     def __init__(self) -> None:
         self._active_by_fp: dict[str, FlowSignalRecord] = {}
         self._by_id: dict[UUID, FlowSignalRecord] = {}
-        self._resolved_archive: list[FlowSignalRecord] = []
+        self._resolved_archive: deque[FlowSignalRecord] = deque(maxlen=1_000)
+
+    def drop_old_signals(self) -> None:
+        """Forget the oldest finished signals above the limit. Open signals are always kept."""
+        excess = len(self._by_id) - MAX_SIGNALS
+        if excess <= 0:
+            return
+        finished = [r for r in self._by_id.values() if r.lifecycle_status in _TERMINAL_STATES]
+        # Drop a batch, so that this does not run again for every new signal.
+        for rec in finished[: excess + MAX_SIGNALS // 10]:
+            del self._by_id[rec.signal_id]
+            if self._active_by_fp.get(rec.fingerprint) is rec:
+                del self._active_by_fp[rec.fingerprint]
 
     def upsert_trigger(
         self,
@@ -66,6 +83,7 @@ class SignalLifecycleManager:
             )
             self._active_by_fp[rec.fingerprint] = rec
             self._by_id[rec.signal_id] = rec
+            self.drop_old_signals()
             return rec, True, False, is_reactivation
 
         # Update existing active signal
@@ -111,7 +129,7 @@ class SignalLifecycleManager:
                 "evaluation_timestamp": ts,
                 "last_updated_at": ts,
                 "trigger_count": existing.trigger_count + 1,
-                "history": new_hist,
+                "history": new_hist[-MAX_HISTORY_ENTRIES:],
             }
         )
         self._active_by_fp[updated.fingerprint] = updated

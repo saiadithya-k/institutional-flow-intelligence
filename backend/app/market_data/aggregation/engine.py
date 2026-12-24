@@ -1,5 +1,6 @@
 """Deterministic SectorMarketAggregationEngine for M2.3.6."""
 
+from collections import deque
 from datetime import datetime, timezone
 import time
 
@@ -26,6 +27,9 @@ from app.market_data.aggregation.schemas import (
 )
 from app.market_data.aggregation.sector_aggregation import aggregate_sector
 
+# Results kept per key for the history views.
+MAX_HISTORY = 200
+
 
 class SectorMarketAggregationEngine:
     """Aggregates M2.3.4 & M2.3.5 outputs into independent sector and market intelligence."""
@@ -40,7 +44,7 @@ class SectorMarketAggregationEngine:
         self.config = config or AggregationConfig()
         self._latest_sectors: dict[tuple[str, str, str, str], SectorAggregationResult] = {}
         self._latest_markets: dict[tuple[str, str, str], MarketAggregationResult] = {}
-        self._history: list[MarketAggregationResult] = []
+        self._history: dict[tuple[str, str, str], deque[MarketAggregationResult]] = {}
         self.metrics = AggregationMetrics()
         self._total_latency_ms: float = 0.0
 
@@ -192,8 +196,12 @@ class SectorMarketAggregationEngine:
             self.metrics.shared_aggregation_counts += 1
 
         self._latest_markets[(provider_code, mkt, tf)] = mkt_res
-        self._history.append(mkt_res)
+        self._add_history(mkt_res)
         return mkt_res
+
+    def _add_history(self, result: MarketAggregationResult) -> None:
+        key = (result.provider_code, result.market, result.timeframe)
+        self._history.setdefault(key, deque(maxlen=MAX_HISTORY)).append(result)
 
     def restore_sector(self, result: SectorAggregationResult) -> None:
         self._latest_sectors[
@@ -202,7 +210,7 @@ class SectorMarketAggregationEngine:
 
     def restore_market(self, result: MarketAggregationResult) -> None:
         self._latest_markets[(result.provider_code, result.market, result.timeframe)] = result
-        self._history.append(result)
+        self._add_history(result)
 
     def list_sectors(self) -> list[SectorAggregationResult]:
         return list(self._latest_sectors.values())
@@ -218,4 +226,4 @@ class SectorMarketAggregationEngine:
         return [m for m in self._latest_markets.values() if m.market == mkt]
 
     def get_history(self) -> list[MarketAggregationResult]:
-        return sorted(self._history, key=lambda m: m.evaluation_cutoff)
+        return sorted((m for results in self._history.values() for m in results), key=lambda m: m.evaluation_cutoff)

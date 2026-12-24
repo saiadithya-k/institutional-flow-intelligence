@@ -1,5 +1,6 @@
 """Deterministic LeaderboardRankingEngine for M2.3.7."""
 
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 from app.entitlements.enums import DataClassification
@@ -57,6 +58,9 @@ def validate_filter_combination(
         if allowed is not None and ex not in allowed:
             raise ValueError(f"Incompatible filter combination: exchange '{ex}' does not belong to market '{mkt}'.")
 
+# Results kept per key for the history views.
+MAX_HISTORY = 50
+
 
 class LeaderboardRankingEngine:
     """Produces deterministic company, sector, and normalized all-market leaderboards."""
@@ -65,7 +69,7 @@ class LeaderboardRankingEngine:
         self.policy = policy or RankingPolicy()
         self.stability = RankStabilityTracker(self.policy)
         self._latest_snapshots: dict[str, LeaderboardSnapshot] = {}
-        self._history: dict[str, list[LeaderboardSnapshot]] = {}
+        self._history: dict[str, deque[LeaderboardSnapshot]] = {}
         self.metrics = LeaderboardMetrics()
 
     def generate_company_leaderboard(
@@ -439,7 +443,7 @@ class LeaderboardRankingEngine:
 
     def _record_snapshot(self, snap: LeaderboardSnapshot, stab_cnt: int) -> None:
         self._latest_snapshots[snap.leaderboard_id] = snap
-        self._history.setdefault(snap.leaderboard_id, []).append(snap)
+        self._history.setdefault(snap.leaderboard_id, deque(maxlen=MAX_HISTORY)).append(snap)
         self.metrics.snapshots_generated += 1
         if snap.status == SnapshotStatus.DEGRADED:
             self.metrics.degraded_snapshots += 1
@@ -460,7 +464,7 @@ class LeaderboardRankingEngine:
         """Load a saved snapshot, including the ranks later snapshots are compared with."""
         lb_id = snap.leaderboard_id
         self._latest_snapshots[lb_id] = snap
-        self._history.setdefault(lb_id, []).append(snap)
+        self._history.setdefault(lb_id, deque(maxlen=MAX_HISTORY)).append(snap)
         self.stability._previous_entries[lb_id] = {e.entity_id: e for e in snap.entries}
         self.stability._tenure[lb_id] = {
             e.entity_id: (
