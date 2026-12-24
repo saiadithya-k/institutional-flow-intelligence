@@ -64,6 +64,7 @@ from app.market_data.orchestration.models import (
     MarketPipelineStageRun,
     PersonalPipelineRun,
     PersonalPipelineStageRun,
+    PipelineStateSnapshot,
 )
 from app.events_backbone.models import (
     ConsumerGroupRegistry,
@@ -241,6 +242,7 @@ __all__ = [
     "PersonalPipelineRun",
     "MarketPipelineStageRun",
     "PersonalPipelineStageRun",
+    "PipelineStateSnapshot",
     "EventProcessingRecord",
     "PersonalEventProcessingRecord",
     "EventDeliveryAttempt",

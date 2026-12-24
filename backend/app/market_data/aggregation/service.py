@@ -149,11 +149,12 @@ class SectorMarketAggregationService:
                     },
                 )
             )
-            await self.session.execute(stmt_s)
+            # Several instruments can update one cutoff, so use the id of the row that is kept.
+            sec_id = (await self.session.execute(stmt_s.returning(sec_table.id))).scalar_one()
             self.session.add(
                 MarketAggregationHistory(
                     id=uuid4(),
-                    aggregation_id=sec.aggregation_id,
+                    aggregation_id=sec_id,
                     aggregation_level="SECTOR",
                     market=sec.market,
                     sector_id=sec.sector_id,
@@ -212,11 +213,11 @@ class SectorMarketAggregationService:
                 },
             )
         )
-        await self.session.execute(stmt_m)
+        mkt_id = (await self.session.execute(stmt_m.returning(mkt_table.id))).scalar_one()
         self.session.add(
             MarketAggregationHistory(
                 id=uuid4(),
-                aggregation_id=mkt.aggregation_id,
+                aggregation_id=mkt_id,
                 aggregation_level="MARKET",
                 market=mkt.market,
                 sector_id=None,

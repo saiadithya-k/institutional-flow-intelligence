@@ -27,6 +27,7 @@ from app.market_data.flow.normalization import (
 )
 from app.market_data.flow.schemas import (
     RawTradeInput,
+    NormalizedTradeObservation,
     TradeFlowClassificationResult,
     TradeFlowObservabilityMetrics,
     TradeFlowSummaryResponse,
@@ -34,7 +35,7 @@ from app.market_data.flow.schemas import (
 from app.market_data.flow.trade_classifier import TradeFlowClassifier
 from app.market_data.quality.enums import ValidationOutcome
 from app.market_data.quality.quality_engine import MarketDataQualityEngine
-from app.market_data.quality.schemas import NormalizedQuoteObservation
+from app.market_data.quality.schemas import NormalizedQuoteObservation, QualityValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,43 @@ class TradeFlowClassificationService:
         self.event_publisher = event_publisher
         self._recent_results: list[TradeFlowClassificationResult] = []
 
+    def assess_quality(self, raw: RawTradeInput) -> QualityValidationResult:
+        """Run the quality check on one trade.
+
+        The check remembers what it has seen, so a second call for the same trade reports a
+        duplicate. Pass the result to `process_trade` instead of checking twice.
+        """
+        return self._check_quality(normalize_trade_observation(raw))
+
+    def _check_quality(self, obs: NormalizedTradeObservation) -> QualityValidationResult:
+        return self.quality_engine.validate_quote(
+            NormalizedQuoteObservation(
+                observation_id=obs.observation_id,
+                provider_code=obs.provider_code,
+                instrument_id=obs.instrument_id,
+                provider_instrument_key=obs.provider_instrument_key,
+                exchange_code=obs.exchange,
+                segment=obs.exchange,
+                feed_mode=obs.feed_mode,
+                event_type="trade",
+                sequence_id=obs.source_sequence,
+                ltp=obs.trade_price,
+                ltq=int(obs.trade_quantity) if obs.trade_quantity == int(obs.trade_quantity) else None,
+                bid_price=obs.bid_price_at_trade,
+                ask_price=obs.ask_price_at_trade,
+                source_timestamp_utc=obs.source_timestamp,
+                received_timestamp=obs.received_timestamp,
+                data_classification=obs.data_classification,
+                entitlement_reference=obs.entitlement_reference,
+            )
+        )
+
+    def remember(self, result: TradeFlowClassificationResult) -> None:
+        """Keep a classified trade in the bounded recent list."""
+        self._recent_results.append(result)
+        if len(self._recent_results) > 1000:
+            self._recent_results.pop(0)
+
     async def process_trade(
         self,
         raw: RawTradeInput,
@@ -137,6 +175,7 @@ class TradeFlowClassificationService:
         requested_scope: DataAccessScope = DataAccessScope.TEAM,
         persist: bool = True,
         publish_event: bool = True,
+        quality_result: QualityValidationResult | None = None,
     ) -> TradeFlowClassificationResult | None:
         """Process a genuine trade observation through all 10 entitlement/quality/flow steps."""
         self.classifier.metrics.genuine_trades_received += 1
@@ -165,27 +204,7 @@ class TradeFlowClassificationService:
             raise
         self.classifier.metrics.successfully_normalized += 1
 
-        q_res = self.quality_engine.validate_quote(
-            NormalizedQuoteObservation(
-                observation_id=obs.observation_id,
-                provider_code=obs.provider_code,
-                instrument_id=obs.instrument_id,
-                provider_instrument_key=obs.provider_instrument_key,
-                exchange_code=obs.exchange,
-                segment=obs.exchange,
-                feed_mode=obs.feed_mode,
-                event_type="trade",
-                sequence_id=obs.source_sequence,
-                ltp=obs.trade_price,
-                ltq=int(obs.trade_quantity) if obs.trade_quantity == int(obs.trade_quantity) else None,
-                bid_price=obs.bid_price_at_trade,
-                ask_price=obs.ask_price_at_trade,
-                source_timestamp_utc=obs.source_timestamp,
-                received_timestamp=obs.received_timestamp,
-                data_classification=obs.data_classification,
-                entitlement_reference=obs.entitlement_reference,
-            )
-        )
+        q_res = quality_result or self._check_quality(obs)
         if q_res.outcome == ValidationOutcome.DUPLICATE:
             self.classifier.metrics.duplicate_trades += 1
             return None
@@ -194,9 +213,7 @@ class TradeFlowClassificationService:
             return None
 
         result = self.classifier.classify(obs, validation_status=q_res.outcome.value)
-        self._recent_results.append(result)
-        if len(self._recent_results) > 1000:
-            self._recent_results.pop(0)
+        self.remember(result)
 
         if persist and self.session is not None:
             model_cls: Any = (

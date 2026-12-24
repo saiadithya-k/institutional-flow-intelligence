@@ -1,6 +1,8 @@
 """Fail-closed service for M2.3.8 Signal & Alert Engine, DB persistence, and Redis events."""
 
 from datetime import datetime
+from collections.abc import Awaitable, Callable
+import copy
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -41,6 +43,8 @@ class InstitutionalFlowSignalService:
         self.engine = engine or InstitutionalFlowSignalEngine()
         self.session = session
         self.redis = redis_client
+        # Saves user actions when the service itself holds no session, as in the running app.
+        self.save_hook: Callable[[list[FlowSignalRecord]], Awaitable[None]] | None = None
         self._published_keys: set[str] = set()
         self.published_events: int = 0
 
@@ -89,14 +93,25 @@ class InstitutionalFlowSignalService:
                 await self._publish_signal_event(inv, is_personal=is_personal)
         return triggered, invalidated
 
+    def with_session(self, session: AsyncSession) -> "InstitutionalFlowSignalService":
+        """Return a view that shares this service's engine but saves through the given session."""
+        bound = copy.copy(self)
+        bound.session = session
+        return bound
+
+    async def _save_user_change(self, rec: FlowSignalRecord, *, is_personal: bool) -> None:
+        if self.session is not None:
+            await self._persist_signals([rec], is_personal=is_personal)
+        elif self.save_hook is not None and not is_personal:
+            await self.save_hook([rec])
+
     async def acknowledge_signal(
         self, signal_id: UUID, *, actor: str, note: str | None = None, publish_event: bool = True
     ) -> FlowSignalRecord:
         rec = self.engine.lifecycle.acknowledge(signal_id, actor=actor, note=note)
         self.engine.metrics.signals_acknowledged += 1
         is_personal = rec.data_classification == DataClassification.PERSONAL_RESTRICTED
-        if self.session is not None:
-            await self._persist_signals([rec], is_personal=is_personal)
+        await self._save_user_change(rec, is_personal=is_personal)
         if publish_event and self.redis is not None:
             await self._publish_signal_event(rec, is_personal=is_personal)
         return rec
@@ -107,8 +122,7 @@ class InstitutionalFlowSignalService:
         rec = self.engine.lifecycle.resolve(signal_id, actor=actor, note=note)
         self.engine.metrics.signals_resolved += 1
         is_personal = rec.data_classification == DataClassification.PERSONAL_RESTRICTED
-        if self.session is not None:
-            await self._persist_signals([rec], is_personal=is_personal)
+        await self._save_user_change(rec, is_personal=is_personal)
         if publish_event and self.redis is not None:
             await self._publish_signal_event(rec, is_personal=is_personal)
         return rec

@@ -14,6 +14,13 @@ os.environ.setdefault(
     "postgresql+asyncpg://test_user:test_pass@localhost:5432/test_db",
 )
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
+# Database tests write and delete rows, and their own default is the real ifi_db. Keep them off it.
+# Create this database once, add the timescaledb extension, and run `alembic upgrade head` on it.
+os.environ.setdefault(
+    "IFI_TEST_DATABASE_URL",
+    "postgresql+asyncpg://ifi_user:ifi_dev_password@localhost:5433/ifi_pipeline_test",
+)
+os.environ.setdefault("IFI_TEST_REDIS_URL", "redis://localhost:6379/15")
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("ENABLE_PAPER_TRADING", "true")
 os.environ.setdefault("ENABLE_LIVE_TRADING", "false")

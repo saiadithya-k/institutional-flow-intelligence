@@ -1,6 +1,10 @@
 """M2.4.1 End-to-End Intelligence Pipeline Orchestrator package."""
 
 from app.market_data.orchestration.dependency_resolver import resolve_execution_order
+from app.market_data.orchestration.engine_stages import (
+    PipelineEngines,
+    build_engine_stage_registry,
+)
 from app.market_data.orchestration.enums import (
     ErrorCategory,
     PipelineStageName,
@@ -37,6 +41,7 @@ from app.market_data.orchestration.service import (
 from app.market_data.orchestration.stage_registry import (
     PermanentStageError,
     RetryableStageError,
+    StageNotApplicable,
     StageRegistry,
 )
 
@@ -51,6 +56,7 @@ __all__ = [
     "PersonalPipelineRun",
     "PersonalPipelineStageRun",
     "PipelineDefinition",
+    "PipelineEngines",
     "PipelineExecutionContext",
     "PipelineIdempotencyStore",
     "PipelineRunRecord",
@@ -59,10 +65,12 @@ __all__ = [
     "RetryableStageError",
     "StageDefinition",
     "StageExecutionRecord",
+    "StageNotApplicable",
     "StageRegistry",
     "StageState",
     "build_default_pipeline_definition",
     "build_default_stage_registry",
+    "build_engine_stage_registry",
     "compute_pipeline_idempotency_key",
     "compute_stage_idempotency_key",
     "resolve_execution_order",

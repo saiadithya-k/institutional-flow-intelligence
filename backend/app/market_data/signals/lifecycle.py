@@ -179,10 +179,23 @@ class SignalLifecycleManager:
         self._resolved_archive.append(updated)
         return updated
 
-    def invalidate_entity(self, *, entity_id: str, reason: str, now_ts: datetime) -> list[FlowSignalRecord]:
+    def invalidate_entity(
+        self,
+        *,
+        entity_id: str,
+        reason: str,
+        now_ts: datetime,
+        provider_code: str | None = None,
+        timeframe: str | None = None,
+    ) -> list[FlowSignalRecord]:
+        """Invalidate an entity's open signals, limited to one provider or timeframe if given."""
         ts = now_ts if now_ts.tzinfo else now_ts.replace(tzinfo=timezone.utc)
         invalidated: list[FlowSignalRecord] = []
         for fp, rec in list(self._active_by_fp.items()):
+            if provider_code is not None and rec.provider_code != provider_code:
+                continue
+            if timeframe is not None and rec.timeframe != timeframe:
+                continue
             if rec.entity_id == entity_id and rec.lifecycle_status not in _TERMINAL_STATES:
                 upd = rec.model_copy(
                     update={

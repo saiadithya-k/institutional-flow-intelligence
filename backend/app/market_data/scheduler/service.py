@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent_framework.events import AgentEvent, EventType
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
+from app.events_backbone.processor import PermanentDeliveryError
 from app.events_backbone.schemas import StandardEventEnvelope
+from app.market_data.orchestration.enums import PipelineState
 from app.market_data.orchestration.schemas import PipelineExecutionContext
 from app.market_data.orchestration.service import IntelligencePipelineService
 from app.market_data.scheduler.backpressure import BackpressureController
@@ -85,6 +87,7 @@ class WindowSchedulerService:
         processing_timestamp: datetime | None = None,
         persist: bool = True,
         publish_event: bool = True,
+        raise_on_failure: bool = False,
     ) -> EventAssignmentResult:
         t0 = time.perf_counter()
         proc_ts = processing_timestamp or datetime.now(timezone.utc)
@@ -103,7 +106,7 @@ class WindowSchedulerService:
 
         market = envelope.market or "UNITED_STATES"
         exchange = str(envelope.payload.get("exchange") or ("NSE" if market == "INDIA" else "NASDAQ"))
-        scope_key = str(envelope.payload.get("instrument") or envelope.instrument_id or "MARKET_WIDE")
+        scope_key = str(envelope.payload.get("instrument") or envelope.payload.get("provider_instrument_key") or envelope.instrument_id or "MARKET_WIDE")
 
         async with self.backpressure.acquire():
             assignment = self.window_manager.assign_event(
@@ -125,7 +128,8 @@ class WindowSchedulerService:
                 job, is_new_job = self.window_manager.register_job_idempotent(
                     SchedulerJobRecord(job_id=job_id, window_id=assignment.window.window_id)
                 )
-                if is_new_job:
+                # A failed event may be sent again, for example from the dead-letter queue.
+                if is_new_job or job.status == SchedulerJobStatus.FAILED:
                     ctx = PipelineExecutionContext(
                         event_id=envelope.event_id,
                         correlation_id=envelope.correlation_id,
@@ -142,19 +146,32 @@ class WindowSchedulerService:
                         data_classification=envelope.data_classification,
                         access_scope=envelope.access_scope,
                     )
-                    run = await self.orchestration.run_pipeline(
-                        context=ctx,
-                        persist=False,
-                        publish_event=False,
-                    )
+                    try:
+                        run = await self.orchestration.run_pipeline(
+                            context=ctx,
+                            initial_payload=envelope.payload,
+                            persist=persist,
+                            publish_event=False,
+                        )
+                    except Exception:
+                        self.window_manager._jobs[job_id] = job.model_copy(
+                            update={"status": SchedulerJobStatus.FAILED}
+                        )
+                        raise
+                    failed = run.state in (PipelineState.FAILED, PipelineState.PARTIALLY_FAILED)
                     self.window_manager._jobs[job_id] = job.model_copy(
                         update={
                             "pipeline_run_id": run.pipeline_run_id,
-                            "status": SchedulerJobStatus.COMPLETED,
+                            "status": (
+                                SchedulerJobStatus.FAILED if failed else SchedulerJobStatus.COMPLETED
+                            ),
                             "attempts": 1,
                             "completed_at": datetime.now(timezone.utc),
                         }
                     )
+
+                    if failed and raise_on_failure:
+                        raise PermanentDeliveryError(f"Pipeline run failed: {run.failure_reason}")
 
                 if persist and self.session is not None:
                     await self._persist_window(assignment.window, is_personal=is_personal)

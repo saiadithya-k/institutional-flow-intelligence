@@ -91,6 +91,18 @@ class OrderFlowAnalyticsService:
 
         return agg
 
+    async def save_aggregate(
+        self,
+        agg: MarketFlowAggregateSchema,
+        *,
+        reset_policy: CvdResetPolicy = CvdResetPolicy.SESSION,
+    ) -> None:
+        """Save a shared window. Personal data is refused: the running-delta table is shared."""
+        if agg.data_classification == DataClassification.PERSONAL_RESTRICTED:
+            raise ValueError("Refusing to save a personal window to shared tables.")
+        if self.session is not None:
+            await self._upsert_aggregate(agg, is_personal=False, reset_policy=reset_policy)
+
     async def _upsert_aggregate(
         self,
         agg: MarketFlowAggregateSchema,

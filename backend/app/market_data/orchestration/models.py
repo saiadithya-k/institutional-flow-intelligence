@@ -17,6 +17,7 @@ from sqlalchemy import (
     Uuid,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -128,5 +129,19 @@ class PersonalPipelineStageRun(Base):
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PipelineStateSnapshot(Base):
+    """Latest full result per key, loaded into the engines at startup (never PERSONAL_RESTRICTED)."""
+
+    __tablename__ = "pipeline_state_snapshots"
+    __table_args__ = (Index("ix_pipeline_state_kind_time", "kind", "updated_at"),)
+
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    state_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

@@ -32,8 +32,18 @@ def compute_stage_idempotency_key(
     )
 
 
+MAX_CACHED_RUNS = 5_000
+MAX_CACHED_STAGES = 20_000
+
+
+def _put_bounded(cache: dict[str, Any], key: str, value: Any, limit: int) -> None:
+    cache[key] = value
+    while len(cache) > limit:
+        del cache[next(iter(cache))]
+
+
 class PipelineIdempotencyStore:
-    """In-memory idempotency cache for completed runs and stages (DB-backed in service)."""
+    """Bounded in-memory idempotency cache for completed runs and stages."""
 
     def __init__(self) -> None:
         self._completed_runs: dict[str, PipelineRunRecord] = {}
@@ -43,10 +53,10 @@ class PipelineIdempotencyStore:
         return self._completed_runs.get(key)
 
     def put_run(self, key: str, run: PipelineRunRecord) -> None:
-        self._completed_runs[key] = run
+        _put_bounded(self._completed_runs, key, run, MAX_CACHED_RUNS)
 
     def get_stage_output(self, key: str) -> dict[str, Any] | None:
         return self._completed_stages.get(key)
 
     def put_stage_output(self, key: str, output: dict[str, Any]) -> None:
-        self._completed_stages[key] = output
+        _put_bounded(self._completed_stages, key, output, MAX_CACHED_STAGES)

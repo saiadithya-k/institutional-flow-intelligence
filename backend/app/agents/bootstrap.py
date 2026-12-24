@@ -130,8 +130,10 @@ class AgentAndWorkerRuntimeBootstrap:
                 await self.scheduler.process_incoming_event(
                     envelope=env,
                     timeframe="1m",
-                    persist=False,
+                    persist=True,
                     publish_event=False,
+                    # Failed events go to the dead-letter queue instead of being marked done.
+                    raise_on_failure=True,
                 )
                 self.monitoring.register_consumer_heartbeat(
                     ConsumerHealthSnapshot(

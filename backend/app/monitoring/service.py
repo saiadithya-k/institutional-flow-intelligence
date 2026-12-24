@@ -281,11 +281,11 @@ class PipelineMonitoringService:
                 )
             )
         if self.provider_registry is not None:
-            for p in self.provider_registry.list_all():
+            for p in self.provider_registry.list_capabilities():
                 code = p.provider_code.upper()
                 if code == "UPSTOX" or code in seen:
                     continue
-                out.append(ProviderHealthSnapshot(provider_code=code, available=True))
+                out.append(ProviderHealthSnapshot(provider_code=code, available=p.is_enabled))
         return sorted(out, key=lambda x: x.provider_code)
 
     async def record_diagnostic(self, rec: DiagnosticRecord) -> DiagnosticRecord:

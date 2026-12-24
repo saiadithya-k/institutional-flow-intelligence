@@ -33,8 +33,12 @@ from app.market_data.orchestration.schemas import (
 from app.market_data.orchestration.stage_registry import (
     PermanentStageError,
     RetryableStageError,
+    StageNotApplicable,
     StageRegistry,
 )
+
+
+MAX_RETAINED_RUNS = 5_000
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -148,7 +152,17 @@ class IntelligencePipelineOrchestrator:
                 )
                 continue
 
-            if any(ds in (StageState.SKIPPED_UNSUPPORTED, StageState.SKIPPED_NOT_APPLICABLE) for ds in dep_states):
+            if StageState.SKIPPED_NOT_APPLICABLE in dep_states:
+                stage_records[st_name] = StageExecutionRecord(
+                    stage_name=st_name,
+                    state=StageState.SKIPPED_NOT_APPLICABLE,
+                    idempotency_key=st_key,
+                    depends_on=st_def.depends_on,
+                    skip_reason="Skipped because an earlier stage had nothing to do",
+                )
+                continue
+
+            if StageState.SKIPPED_UNSUPPORTED in dep_states:
                 self.metrics.unsupported_stage_skips += 1
                 stage_records[st_name] = StageExecutionRecord(
                     stage_name=st_name,
@@ -208,6 +222,18 @@ class IntelligencePipelineOrchestrator:
                     duration_ms=dur_ms,
                     attempts=1,
                     output_summary={"keys": sorted(out_dict.keys())},
+                )
+            except StageNotApplicable as exc:
+                stage_records[st_name] = StageExecutionRecord(
+                    stage_name=st_name,
+                    state=StageState.SKIPPED_NOT_APPLICABLE,
+                    idempotency_key=st_key,
+                    depends_on=st_def.depends_on,
+                    started_at=st_start,
+                    ended_at=datetime.now(timezone.utc),
+                    duration_ms=round((time.perf_counter() - st_t0) * 1000.0, 4),
+                    attempts=1,
+                    skip_reason=str(exc),
                 )
             except RetryableStageError as exc:
                 st_end = datetime.now(timezone.utc)
@@ -292,6 +318,10 @@ class IntelligencePipelineOrchestrator:
             resumed_from_run_id=resumed_from_run_id,
         )
         self._runs[run.pipeline_run_id] = run
+        while len(self._runs) > MAX_RETAINED_RUNS:
+            oldest = next(iter(self._runs))
+            del self._runs[oldest]
+            self._cancelled_runs.discard(oldest)
         if p_state in (PipelineState.COMPLETED, PipelineState.COMPLETED_WITH_SKIPS):
             self.idempotency_store.put_run(pipe_key, run)
         return run

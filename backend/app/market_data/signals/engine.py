@@ -79,6 +79,13 @@ class InstitutionalFlowSignalEngine:
 
         return triggered, invalidated
 
+    def restore(self, signal: FlowSignalRecord) -> None:
+        """Load a saved signal. Call oldest first so the newest one per fingerprint is active."""
+        self.lifecycle._by_id[signal.signal_id] = signal
+        self.lifecycle._active_by_fp[signal.fingerprint] = signal
+        if signal.notification_status == NotificationStatus.DELIVERED:
+            self.dedup._last_notified_at[signal.fingerprint] = signal.last_updated_at
+
     def _emit_from_rule(
         self,
         *,
@@ -223,6 +230,7 @@ class InstitutionalFlowSignalEngine:
             inv = self.lifecycle.invalidate_entity(
                 entity_id=sc.provider_instrument_key,
                 reason="UNSUPPORTED_PROVIDER",
+                provider_code=sc.provider_code,
                 now_ts=cutoff_utc,
             )
             self.metrics.signals_invalidated += len(inv)
@@ -238,6 +246,8 @@ class InstitutionalFlowSignalEngine:
             inv = self.lifecycle.invalidate_entity(
                 entity_id=sc.provider_instrument_key,
                 reason=f"INPUT_{sc.score_status.value}",
+                provider_code=sc.provider_code,
+                timeframe=sc.timeframe,
                 now_ts=cutoff_utc,
             )
             self.metrics.signals_invalidated += len(inv)
@@ -338,7 +348,7 @@ class InstitutionalFlowSignalEngine:
         sec = eval_input.sector_aggregation
         assert sec is not None
         if sec.status in (AggregationStatus.INVALID, AggregationStatus.UNSUPPORTED_PROVIDER, AggregationStatus.INSUFFICIENT_DATA):
-            inv = self.lifecycle.invalidate_entity(entity_id=sec.sector_id, reason=f"SECTOR_{sec.status.value}", now_ts=cutoff_utc)
+            inv = self.lifecycle.invalidate_entity(entity_id=sec.sector_id, reason=f"SECTOR_{sec.status.value}", now_ts=cutoff_utc, provider_code=sec.provider_code, timeframe=sec.timeframe)
             self.metrics.signals_invalidated += len(inv)
             return [], inv
 
@@ -401,7 +411,7 @@ class InstitutionalFlowSignalEngine:
         mkt = eval_input.market_aggregation
         assert mkt is not None
         if mkt.status in (AggregationStatus.INVALID, AggregationStatus.UNSUPPORTED_PROVIDER, AggregationStatus.INSUFFICIENT_DATA):
-            inv = self.lifecycle.invalidate_entity(entity_id=mkt.market, reason=f"MARKET_{mkt.status.value}", now_ts=cutoff_utc)
+            inv = self.lifecycle.invalidate_entity(entity_id=mkt.market, reason=f"MARKET_{mkt.status.value}", now_ts=cutoff_utc, provider_code=mkt.provider_code, timeframe=mkt.timeframe)
             self.metrics.signals_invalidated += len(inv)
             return [], inv
 
