@@ -123,6 +123,19 @@ docker exec ifi_postgres psql -U ifi_user -d ifi_restored -c "SELECT timescaledb
 
 Then set `DOCKER_DATABASE_URL` in `.env` to the new database and run `docker compose up -d backend`.
 
+Single trades are not in the backups. The results calculated from them are.
+
+## Live trades
+
+1. Read the provider's terms. If you accept them, add it to `ACCEPTED_PROVIDER_TERMS` (`BINANCE` or `ALPACA`) and set `BINANCE_ENABLED=true` or `ALPACA_ENABLED=true`.
+2. Set `ALLOW_REGISTRATION=false`, so nobody else can create an account and see the data.
+
+The terms are for personal use, so Binance candles and trades are shown only to the administrator. Candles are updated every minute; the first start loads 30 days. Single trades are deleted after `TRADE_KEEP_DAYS` (2 by default), because the five coins alone can add several GB a day.
+
+## Company filings
+
+Set `SEC_EDGAR_ENABLED=true`, and set `SEC_EDGAR_USER_AGENT` (a name for your app) and `SEC_EDGAR_CONTACT_EMAIL`. The SEC receives both with each request. IFI then loads new filings of the US stocks in its list once a day.
+
 ## Exchange rates
 
 Set `FRANKFURTER_ENABLED=true` to load daily reference rates from [Frankfurter](https://frankfurter.dev/). The first start loads one year; after that IFI looks for new rates every six hours.
@@ -164,3 +177,4 @@ API documentation is at <http://localhost:8000/docs> while the backend runs outs
 - Speed in a test with 25 instruments was about 140 trades per second on one PC. A very busy crypto pair can go above that for a while; trades then wait in Redis and are processed later.
 - Waiting paper orders and position values are checked every 30 seconds, so a price that is reached only briefly in between can be missed. Waiting orders do not expire.
 - The list of failed events keeps the newest 10,000.
+- Live trades made while the app is stopped or restarting are not loaded later. Candles are.

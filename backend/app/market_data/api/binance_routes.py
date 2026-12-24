@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.database.session import get_db_session
+from app.entitlements.enums import DataAccessScope, DataPurpose
+from app.entitlements.policy import enforce_shared_pipeline_access
 from app.market_data.instruments.discovery import InstrumentDiscoveryService
 from app.market_data.instruments.models import Exchange, Instrument
 from app.market_data.instruments.schemas import DiscoveryRunResponse
@@ -31,8 +33,21 @@ from app.market_data.providers.binance.schemas import (
 )
 from app.market_data.providers.registry import ProviderUnavailableError
 from app.market_data.timeseries.models import MarketCandle, MarketTrade
+from app.security.dependencies import get_current_user
+from app.security.schemas import AuthenticatedPrincipal
 
 router = APIRouter(prefix="/market-data", tags=["Binance Market Data"])
+
+
+def _require_display(request: Request, principal: AuthenticatedPrincipal) -> None:
+    """Binance data is for the owner's personal use, so other users need team display permission."""
+    enforce_shared_pipeline_access(
+        getattr(request.app.state, "data_access_policy_service", None),
+        BINANCE_PROVIDER_CODE,
+        purposes=[DataPurpose.DASHBOARD_DISPLAY],
+        target_scope=DataAccessScope.PERSONAL if principal.is_super_admin else DataAccessScope.TEAM,
+        target_is_shared_pipeline=not principal.is_super_admin,
+    )
 
 
 class BinanceHealthResponse(BaseModel):
@@ -306,17 +321,9 @@ async def list_candles(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=1000),
     session: AsyncSession = Depends(get_db_session),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> CandleListResponse:
-    from app.entitlements.enums import DataAccessScope, DataPurpose
-    from app.entitlements.policy import enforce_shared_pipeline_access
-
-    enforce_shared_pipeline_access(
-        getattr(request.app.state, "data_access_policy_service", None),
-        BINANCE_PROVIDER_CODE,
-        purposes=[DataPurpose.DASHBOARD_DISPLAY],
-        target_scope=DataAccessScope.TEAM,
-        target_is_shared_pipeline=True,
-    )
+    _require_display(request, principal)
     if timeframe not in SUPPORTED_KLINE_INTERVALS:
         raise ProviderUnavailableError(
             f"Unsupported timeframe '{timeframe}'. Allowed: {SUPPORTED_KLINE_INTERVALS}"
@@ -365,17 +372,9 @@ async def list_trades(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=1000),
     session: AsyncSession = Depends(get_db_session),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> TradeListResponse:
-    from app.entitlements.enums import DataAccessScope, DataPurpose
-    from app.entitlements.policy import enforce_shared_pipeline_access
-
-    enforce_shared_pipeline_access(
-        getattr(request.app.state, "data_access_policy_service", None),
-        BINANCE_PROVIDER_CODE,
-        purposes=[DataPurpose.DASHBOARD_DISPLAY],
-        target_scope=DataAccessScope.TEAM,
-        target_is_shared_pipeline=True,
-    )
+    _require_display(request, principal)
     stmt = (
         select(MarketTrade)
         .join(Instrument, MarketTrade.instrument_id == Instrument.id)

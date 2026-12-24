@@ -38,6 +38,8 @@ class NormalizedQuoteObservation(BaseModel):
     feed_mode: str = "ltpc"
     event_type: str = "quote"
     sequence_id: int | None = None
+    # Tells trades apart that have the same time and price.
+    trade_key: str | None = None
     ltp: float | Decimal | None = None
     bid_price: float | Decimal | None = None
     ask_price: float | Decimal | None = None

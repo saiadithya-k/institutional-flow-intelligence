@@ -187,6 +187,7 @@ class TradeFlowClassificationService:
                 feed_mode=obs.feed_mode,
                 event_type="trade",
                 sequence_id=obs.source_sequence,
+                trade_key=f"{obs.exchange_trade_id or ''}|{obs.trade_quantity}",
                 ltp=obs.trade_price,
                 ltq=int(obs.trade_quantity) if obs.trade_quantity == int(obs.trade_quantity) else None,
                 bid_price=obs.bid_price_at_trade,

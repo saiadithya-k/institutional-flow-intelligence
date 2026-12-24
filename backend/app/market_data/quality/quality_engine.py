@@ -259,6 +259,7 @@ class MarketDataQualityEngine:
         if not hard_failure:
             fp = DuplicateDetector.build_fingerprint(
                 {
+                    "trade": obs.trade_key,
                     "ltp": obs.ltp,
                     "ltq": obs.ltq,
                     "bid": obs.bid_price,

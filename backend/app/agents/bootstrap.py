@@ -21,7 +21,7 @@ from app.agents.schemas import AgentExecutionInput
 from app.core.config import Settings
 from app.events_backbone.schemas import StandardEventEnvelope
 from app.events_backbone.service import EventBackboneService
-from app.market_data.orchestration.state_store import prune_history
+from app.market_data.orchestration.state_store import prune_history, prune_trades
 from app.market_data.scheduler.enums import WorkerState
 from app.market_data.scheduler.schemas import SchedulerConfig, WorkerStatusRecord
 from app.market_data.scheduler.service import WindowSchedulerService
@@ -118,9 +118,15 @@ class AgentAndWorkerRuntimeBootstrap:
         self._jobs.append((name, every_seconds, run))
 
     async def _repeat(self, name: str, every_seconds: float, run: Callable[[], Awaitable[Any]]) -> None:
+        first = True
         while True:
             try:
-                await run()
+                if first:
+                    logger.info("Job '%s' started; it runs every %.0f seconds", name, every_seconds)
+                result = await run()
+                if first:
+                    logger.info("Job '%s' finished its first run: %s", name, str(result)[:300])
+                first = False
             except Exception as exc:
                 logger.warning("Job '%s' failed and will run again later: %s", name, exc)
             await asyncio.sleep(every_seconds)
@@ -284,8 +290,9 @@ class AgentAndWorkerRuntimeBootstrap:
         self._history_pruned_at = time.monotonic()
         try:
             await prune_history(factory)
+            await prune_trades(factory, self.settings.TRADE_KEEP_DAYS)
         except Exception as exc:
-            logger.warning("Old pipeline history was not deleted: %s", exc)
+            logger.warning("Old trades and history were not deleted: %s", exc)
 
     async def stop(self) -> None:
         """Gracefully stop scheduler loop, supervised workers, and all operational agents."""

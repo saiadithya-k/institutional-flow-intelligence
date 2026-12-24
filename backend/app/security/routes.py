@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import IFIException
 from app.database.session import get_db_session
 from app.security.dependencies import get_current_user, get_security_service, require_permission
 from app.security.enums import PermissionCode, RoleName
@@ -44,6 +45,12 @@ async def register(
 ) -> dict[str, Any]:
     client_host = request.client.host if request.client else "unknown"
     _get_rate_limiter(request).check(f"register:{client_host}")
+    if not request.app.state.settings.ALLOW_REGISTRATION:
+        raise IFIException(
+            status_code=403,
+            error_code="REGISTRATION_CLOSED",
+            message="Registration is closed. Ask the administrator.",
+        )
     svc = get_security_service(request)
     try:
         profile = await svc.register_user(
