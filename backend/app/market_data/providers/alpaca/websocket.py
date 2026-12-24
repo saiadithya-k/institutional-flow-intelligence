@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
 import logging
@@ -31,6 +31,7 @@ class AlpacaWebSocketManager:
         max_retries: int = 3,
         max_buffer_size: int = 1000,
         connect_fn: Callable[..., Any] | None = None,
+        on_message: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         if "/sip" in ws_url.lower():
             raise AlpacaValidationError("SIP WebSocket stream is not permitted on Basic plan; use /v2/iex.")
@@ -39,6 +40,7 @@ class AlpacaWebSocketManager:
         self._api_secret = api_secret.strip() if api_secret else None
         self.max_symbols = min(max_symbols, ALPACA_BASIC_MAX_WS_SYMBOLS)
         self._connect_fn = connect_fn or websockets.connect
+        self.on_message = on_message
 
         self.backoff = ExponentialBackoffPolicy(
             BackoffConfig(initial_delay_seconds=1.0, max_delay_seconds=60.0, multiplier=2.0, max_retries=max_retries)
@@ -121,7 +123,7 @@ class AlpacaWebSocketManager:
             if t in ("t", "q", "b"):
                 sym = msg.get("S")
                 ts = msg.get("t")
-                key = f"alpaca:{t}:{sym}:{ts}:{msg.get('i', '')}"
+                key = f"alpaca:{t}:{sym}:{ts}:{msg.get('x', '')}:{msg.get('i', '')}"
                 if key in self._seen_keys:
                     self._dropped_duplicates += 1
                     continue
@@ -129,6 +131,11 @@ class AlpacaWebSocketManager:
                 self._last_message_at = datetime.now(timezone.utc)
                 self._buffer.append(msg)
                 accepted += 1
+                if self.on_message is not None:
+                    try:
+                        await self.on_message(msg)
+                    except (KeyError, TypeError, ValueError) as exc:
+                        logger.warning("Skipped an unreadable Alpaca message: %r", exc)
         return accepted
 
     async def _run_loop(self) -> None:

@@ -121,11 +121,12 @@ class RedisStreamConsumerManager:
         *,
         stream_name: str,
         group_name: str,
-        stream_id: str,
+        stream_id: str | list[str],
         consumer_name: str | None = None,
     ) -> int:
-        """Explicitly XACK a message after durable processing and persistence."""
-        acked = await self.redis.xack(stream_name, group_name, stream_id)
+        """Explicitly XACK one or more messages after durable processing and persistence."""
+        ids = [stream_id] if isinstance(stream_id, str) else stream_id
+        acked = await self.redis.xack(stream_name, group_name, *ids)
         if consumer_name:
             key = (stream_name, group_name, consumer_name)
             if key in self._consumers:
@@ -211,6 +212,21 @@ class RedisStreamConsumerManager:
             }
         trimmed = await self.redis.xtrim(stream_name, maxlen=max_len, approximate=False)
         return {"trimmed": True, "removed_count": int(trimmed), "pending_count": 0}
+
+    async def trim_acknowledged(self, *, stream_name: str) -> int:
+        """Delete entries that every consumer group has finished with. Unread and pending ones stay."""
+
+        def order(entry_id: str) -> tuple[int, int]:
+            ms, _, seq = entry_id.partition("-")
+            return int(ms), int(seq or 0)
+
+        needed: list[str] = []
+        for group in await self.redis.xinfo_groups(stream_name):
+            pending = await self.redis.xpending(stream_name, group["name"])
+            needed.append(str(pending["min"] if pending.get("pending") else group["last-delivered-id"]))
+        if not needed:
+            return 0
+        return int(await self.redis.xtrim(stream_name, minid=min(needed, key=order), approximate=True))
 
     async def get_stream_stats(self, *, stream_name: str, group_name: str | None = None) -> dict[str, Any]:
         length = int(await self.redis.xlen(stream_name))

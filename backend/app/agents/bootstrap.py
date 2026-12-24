@@ -20,6 +20,7 @@ from app.agents.schemas import AgentExecutionInput
 from app.core.config import Settings
 from app.events_backbone.schemas import StandardEventEnvelope
 from app.events_backbone.service import EventBackboneService
+from app.market_data.orchestration.state_store import prune_history
 from app.market_data.scheduler.enums import WorkerState
 from app.market_data.scheduler.schemas import SchedulerConfig, WorkerStatusRecord
 from app.market_data.scheduler.service import WindowSchedulerService
@@ -60,6 +61,7 @@ class AgentAndWorkerRuntimeBootstrap:
         self.lifecycle = AgentLifecycleManager(self.registry)
         self._scheduler_task: asyncio.Task[None] | None = None
         self._running = False
+        self._history_pruned_at = float("-inf")
         self._registered_job_ids: tuple[str, ...] = (
             "ifi_market_data_quality_check",
             "ifi_provider_health_check",
@@ -134,6 +136,7 @@ class AgentAndWorkerRuntimeBootstrap:
                     publish_event=False,
                     # Failed events go to the dead-letter queue instead of being marked done.
                     raise_on_failure=True,
+                    hold_results=True,
                 )
                 self.monitoring.register_consumer_heartbeat(
                     ConsumerHealthSnapshot(
@@ -165,9 +168,13 @@ class AgentAndWorkerRuntimeBootstrap:
                 on_heartbeat=_on_worker_heartbeat,
                 config=SchedulerConfig(
                     max_in_flight=max(1, self.settings.WORKER_CONCURRENCY),
+                    batch_size=200,
                     poll_interval_seconds=0.1,
                     pending_claim_idle_ms=1000,
                 ),
+                save_batch=self.scheduler.orchestration.save_held_results,
+                on_idle=self.scheduler.orchestration.close_quiet_windows,
+                trim_stream=True,
             )
             self.scheduler.register_worker(worker)
             self.monitoring.register_consumer_heartbeat(
@@ -251,7 +258,18 @@ class AgentAndWorkerRuntimeBootstrap:
                 break
             except Exception as exc:
                 logger.warning("Scheduler cycle error: %s", exc)
+            await self._prune_history_hourly()
             await asyncio.sleep(self.settings.SCHEDULER_TICK_INTERVAL_SECONDS)
+
+    async def _prune_history_hourly(self) -> None:
+        factory = self.scheduler.orchestration.session_factory
+        if factory is None or time.monotonic() - self._history_pruned_at < 3600:
+            return
+        self._history_pruned_at = time.monotonic()
+        try:
+            await prune_history(factory)
+        except Exception as exc:
+            logger.warning("Old pipeline history was not deleted: %s", exc)
 
     async def stop(self) -> None:
         """Gracefully stop scheduler loop, supervised workers, and all operational agents."""

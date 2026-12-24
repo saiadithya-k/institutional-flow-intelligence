@@ -1,5 +1,7 @@
 """Unified EventBackboneService coordinating Redis Streams, DB auditability, and DLQ replay."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -30,6 +32,8 @@ from app.events_backbone.schemas import (
     RetryPolicyConfig,
     StandardEventEnvelope,
 )
+
+SaveBatch = Callable[[], Awaitable[Any]]
 
 
 class EventBackboneService:
@@ -84,7 +88,13 @@ class EventBackboneService:
         handler: EventHandler,
         count: int = 10,
         block_ms: int = 50,
+        save_batch: SaveBatch | None = None,
     ) -> list[EventProcessingRecordSchema]:
+        """Read and process new messages.
+
+        With `save_batch`, messages are acknowledged together after it succeeds. If it raises, none
+        are acknowledged, so Redis delivers them again.
+        """
         await self.consumer_manager.ensure_consumer_group(
             stream_name=stream_name,
             group_name=group_name,
@@ -106,10 +116,15 @@ class EventBackboneService:
                 stream_id=stream_id,
                 raw_fields=raw_fields,
                 handler=handler,
+                acknowledge=save_batch is None,
             )
             if self.session is not None:
                 await self._persist_processing_record(rec)
             results.append(rec)
+            await asyncio.sleep(0)  # Let API requests run during a long batch.
+        if save_batch is not None and results:
+            await save_batch()
+            results = await self.processor.acknowledge_batch(results)
         return results
 
     async def recover_pending(
@@ -121,6 +136,7 @@ class EventBackboneService:
         handler: EventHandler,
         min_idle_ms: int = 5000,
         count: int = 10,
+        save_batch: SaveBatch | None = None,
     ) -> list[EventProcessingRecordSchema]:
         claimed = await self.consumer_manager.claim_abandoned_pending(
             stream_name=stream_name,
@@ -140,10 +156,14 @@ class EventBackboneService:
                 raw_fields=raw_fields,
                 handler=handler,
                 delivery_attempt=2,
+                acknowledge=save_batch is None,
             )
             if self.session is not None:
                 await self._persist_processing_record(rec)
             results.append(rec)
+        if save_batch is not None and results:
+            await save_batch()
+            results = await self.processor.acknowledge_batch(results)
         return results
 
     async def replay_dlq(

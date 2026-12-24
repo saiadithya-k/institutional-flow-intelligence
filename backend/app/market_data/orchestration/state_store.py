@@ -5,14 +5,15 @@ models. This store keeps the latest full model per key, and rebuilds open window
 Only shared data is stored here: the pipeline does not run personal trade flow.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import logging
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,7 +31,7 @@ from app.market_data.flow.schemas import MarketFlowAggregateSchema, TradeFlowCla
 from app.market_data.flow_scoring.schemas import FlowStrengthScoreResult
 from app.market_data.institutional.schemas import InstitutionalActivityCandidateSchema
 from app.market_data.leaderboards.schemas import LeaderboardSnapshot
-from app.market_data.orchestration.models import PipelineStateSnapshot
+from app.market_data.orchestration.models import PipelineStateHistory, PipelineStateSnapshot
 from app.market_data.signals.schemas import FlowSignalRecord
 
 if TYPE_CHECKING:
@@ -57,6 +58,13 @@ _KINDS: dict[type[BaseModel], str] = {
     FlowSignalRecord: "signal",
 }
 
+# Kinds with a history view, and how many results the engines keep per key.
+HISTORY_LIMITS = {"score": 200, "confirmation": 200, "market": 200, "leaderboard": 50}
+
+
+def _as_of(item: Any) -> datetime:
+    return item.window_end if isinstance(item, FlowStrengthScoreResult) else item.evaluation_cutoff
+
 
 def _state_key(item: BaseModel) -> str:
     if isinstance(item, FlowStrengthScoreResult):
@@ -76,28 +84,95 @@ def _state_key(item: BaseModel) -> str:
     raise TypeError(f"Unsupported pipeline state type {type(item).__name__}")
 
 
+def _refuse_personal(item: BaseModel) -> None:
+    if getattr(item, "data_classification", None) == DataClassification.PERSONAL_RESTRICTED:
+        raise ValueError("Refusing to save personal data in shared pipeline state.")
+
+
+@dataclass
+class HeldResults:
+    """Results already in the engines but not in the database yet.
+
+    Instruments that close a window at the same time each update the same leaderboards and market
+    totals. Only the last version is kept here, so it is written once instead of once per instrument.
+    """
+
+    trades: list[dict[str, Any]] = field(default_factory=list)
+    leaderboards: dict[tuple[str, datetime], LeaderboardSnapshot] = field(default_factory=dict)
+    state: dict[tuple[str, str, datetime | None], BaseModel] = field(default_factory=dict)
+
+    def add_state(self, items: Iterable[BaseModel]) -> None:
+        for item in items:
+            _refuse_personal(item)
+            kind = _KINDS[type(item)]
+            key = (kind, _state_key(item), _as_of(item) if kind in HISTORY_LIMITS else None)
+            self.state.pop(key, None)  # Keep the newest result last.
+            self.state[key] = item
+
+    def add_leaderboard(self, snapshot: LeaderboardSnapshot) -> None:
+        _refuse_personal(snapshot)
+        self.leaderboards[(snapshot.leaderboard_id, snapshot.evaluation_cutoff)] = snapshot
+
+
 async def save_state(session: AsyncSession, items: Iterable[BaseModel]) -> None:
-    """Upsert the latest state for each item. Refuses personal data."""
+    """Upsert the latest state for each item and commit. Refuses personal data."""
     rows: dict[tuple[str, str], dict[str, Any]] = {}
+    history: dict[tuple[str, str, datetime], dict[str, Any]] = {}
     for item in items:
-        if getattr(item, "data_classification", None) == DataClassification.PERSONAL_RESTRICTED:
-            raise ValueError("Refusing to save personal data in shared pipeline state.")
+        _refuse_personal(item)
         kind, key = _KINDS[type(item)], _state_key(item)
         rows[(kind, key)] = {
             "kind": kind,
             "state_key": key,
             "payload": item.model_dump(mode="json"),
         }
+        if kind in HISTORY_LIMITS:
+            as_of = _as_of(item)
+            history[(kind, key, as_of)] = {**rows[(kind, key)], "as_of": as_of}
     if not rows:
         return
-    stmt = pg_insert(PipelineStateSnapshot).values(list(rows.values()))
-    await session.execute(
-        stmt.on_conflict_do_update(
-            index_elements=["kind", "state_key"],
-            set_={"payload": stmt.excluded.payload, "updated_at": func.now()},
+    for chunk in _chunks(list(rows.values())):
+        stmt = pg_insert(PipelineStateSnapshot).values(chunk)
+        await session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["kind", "state_key"],
+                set_={"payload": stmt.excluded.payload, "updated_at": func.now()},
+            )
         )
-    )
+    for chunk in _chunks(list(history.values())):
+        # Several instruments update the same market result or leaderboard; keep the last one.
+        stmt = pg_insert(PipelineStateHistory).values(chunk)
+        await session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["kind", "state_key", "as_of"], set_={"payload": stmt.excluded.payload}
+            )
+        )
     await session.commit()
+
+
+def _chunks(rows: list[dict[str, Any]], size: int = 500) -> Iterable[list[dict[str, Any]]]:
+    return (rows[i : i + size] for i in range(0, len(rows), size))
+
+
+async def prune_history(session_factory: async_sessionmaker[AsyncSession]) -> int:
+    """Delete history the engines would not load again. Returns the number of deleted rows."""
+    deleted = 0
+    async with session_factory() as session:
+        for kind, limit in HISTORY_LIMITS.items():
+            result = await session.execute(
+                text(
+                    "DELETE FROM pipeline_state_history h USING ("
+                    " SELECT state_key, as_of, row_number() OVER"
+                    " (PARTITION BY state_key ORDER BY as_of DESC) AS n"
+                    " FROM pipeline_state_history WHERE kind = :kind) old"
+                    " WHERE h.kind = :kind AND h.state_key = old.state_key AND h.as_of = old.as_of"
+                    " AND old.n > :limit"
+                ),
+                {"kind": kind, "limit": limit},
+            )
+            deleted += result.rowcount
+        await session.commit()
+    return deleted
 
 
 def _trade_from_row(row: TradeFlowObservation) -> TradeFlowClassificationResult:
@@ -134,6 +209,7 @@ async def restore_engines(
     async with session_factory() as session:
         counts["sector_classification"] = await _restore_sectors(session, engines)
         counts["trade"] = await _restore_trades(session, engines, current)
+        counts["analyzed_window"] = await _mark_analyzed_windows(session, engines)
         counts["long_window"] = await _restore_long_windows(session, engines, current)
         restorers = {
             "score": engines.flow_strength.engine.restore,
@@ -145,9 +221,9 @@ async def restore_engines(
             "signal": engines.signals.engine.restore,
         }
         for model, kind in _KINDS.items():
-            payloads = (
-                await session.scalars(
-                    select(PipelineStateSnapshot.payload)
+            latest = (
+                await session.execute(
+                    select(PipelineStateSnapshot.state_key, PipelineStateSnapshot.payload)
                     .where(
                         PipelineStateSnapshot.kind == kind,
                         PipelineStateSnapshot.updated_at >= current - timedelta(days=STATE_RESTORE_DAYS),
@@ -155,10 +231,68 @@ async def restore_engines(
                     .order_by(PipelineStateSnapshot.updated_at)
                 )
             ).all()
-            for payload in payloads:
-                restorers[kind](model.model_validate(payload))
-            counts[kind] = len(payloads)
+            items = {key: model.model_validate(payload) for key, payload in latest}
+            if kind in HISTORY_LIMITS:
+                counts[f"{kind}_history"] = await _restore_history(
+                    session, kind, model, items, restorers[kind]
+                )
+            # Restored last, so it is the current result as well as the newest history entry.
+            for item in items.values():
+                restorers[kind](item)
+            counts[kind] = len(items)
     return counts
+
+
+async def _restore_history(
+    session: AsyncSession,
+    kind: str,
+    model: type[BaseModel],
+    latest: dict[str, Any],
+    restore: Callable[[Any], None],
+) -> int:
+    """Load results older than the latest one of each key, oldest first."""
+    h = PipelineStateHistory
+    ranked = (
+        select(
+            h.state_key,
+            h.as_of,
+            h.payload,
+            func.row_number().over(partition_by=h.state_key, order_by=h.as_of.desc()).label("n"),
+        )
+        .where(h.kind == kind)
+        .subquery()
+    )
+    rows = await session.execute(
+        select(ranked.c.state_key, ranked.c.as_of, ranked.c.payload)
+        .where(ranked.c.n <= HISTORY_LIMITS[kind])
+        .order_by(ranked.c.as_of)
+    )
+    loaded = 0
+    for key, as_of, payload in rows:
+        if key in latest and as_of < _as_of(latest[key]):
+            restore(model.model_validate(payload))
+            loaded += 1
+    return loaded
+
+
+async def _mark_analyzed_windows(session: AsyncSession, engines: "PipelineEngines") -> int:
+    """Find restored open windows that were analyzed before the restart, so they are not repeated."""
+    if not engines.open_windows:
+        return 0
+    a = MarketFlowAggregate
+    rows = await session.execute(
+        select(a.provider_code, a.provider_instrument_key, a.timeframe, a.window_start).where(
+            a.status == AggregateStatus.FINAL.value,
+            a.window_start >= min(w.window_start for w in engines.open_windows.values()),
+        )
+    )
+    marked = 0
+    for provider, instrument, timeframe, window_start in rows:
+        window = engines.open_windows.get((provider, instrument, timeframe))
+        if window is not None and window.window_start == window_start:
+            engines.mark_analyzed((provider, instrument, timeframe), window_start)
+            marked += 1
+    return marked
 
 
 async def _restore_sectors(session: AsyncSession, engines: "PipelineEngines") -> int:
@@ -218,6 +352,7 @@ async def _restore_trades(session: AsyncSession, engines: "PipelineEngines", now
             market=meta["market"],
             quality_score=float(meta["quality_score"]),
             session_valid=bool(meta["session_valid"]),
+            currency=meta.get("currency") or ("USDT" if meta["market"] == "CRYPTO" else "USD"),
         )
         restored += 1
     return restored

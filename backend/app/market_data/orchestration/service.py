@@ -2,17 +2,26 @@
 
 import asyncio
 from contextlib import AsyncExitStack
+import copy
+from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent_framework.events import AgentEvent, EventType
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
+from app.market_data.flow.service import insert_trades
 from app.market_data.orchestration.engine_stages import (
+    INTERNAL_KEYS,
+    RUN_HELD_KEY,
+    RUN_SAVE_TRADES_KEY,
     RUN_SESSION_KEY,
+    WINDOW_CLOSE_KEY,
     PipelineEngines,
     build_engine_stage_registry,
 )
@@ -34,6 +43,12 @@ from app.market_data.orchestration.schemas import (
     PipelineRunRecord,
 )
 from app.market_data.orchestration.stage_registry import StageRegistry
+from app.market_data.orchestration.state_store import HeldResults, save_state
+
+logger = logging.getLogger(__name__)
+
+# Wait this long after a window ends, so trades still on their way are counted first.
+QUIET_WINDOW_GRACE = timedelta(seconds=10)
 
 
 def build_default_stage_registry() -> StageRegistry:
@@ -80,6 +95,8 @@ class IntelligencePipelineService:
         self.session_factory = session_factory
         # The engines hold shared state between stages, so their runs go one at a time.
         self._engine_lock = asyncio.Lock()
+        self._held = HeldResults()
+        self.rejected_trades: int = 0
         self.redis = redis_client
         self._published_keys: set[str] = set()
         self.published_events: int = 0
@@ -105,7 +122,13 @@ class IntelligencePipelineService:
         initial_payload: dict[str, Any] | None = None,
         persist: bool = True,
         publish_event: bool = True,
+        hold_results: bool = False,
     ) -> PipelineRunRecord:
+        """Run one event through the stages.
+
+        With `hold_results`, the caller must call `save_held_results` before it treats the event as
+        done. This saves the results of many events in one step instead of one by one.
+        """
         is_personal = self._enforce_context_policy(context)
         if publish_event and self.redis is not None:
             await self._emit_event(
@@ -126,7 +149,11 @@ class IntelligencePipelineService:
                 await self._persist_run(run, is_personal=is_personal)
         else:
             run = await self._run_with_engines(
-                context, initial_payload, persist=persist, is_personal=is_personal
+                context,
+                {k: v for k, v in (initial_payload or {}).items() if k not in INTERNAL_KEYS},
+                persist=persist,
+                is_personal=is_personal,
+                hold_results=hold_results,
             )
         if publish_event and self.redis is not None:
             await self._publish_run_events(run, is_personal=is_personal)
@@ -135,18 +162,21 @@ class IntelligencePipelineService:
     async def _run_with_engines(
         self,
         context: PipelineExecutionContext,
-        initial_payload: dict[str, Any] | None,
+        payload: dict[str, Any],
         *,
         persist: bool,
         is_personal: bool,
+        hold_results: bool = False,
     ) -> PipelineRunRecord:
-        payload = {k: v for k, v in (initial_payload or {}).items() if k != RUN_SESSION_KEY}
         async with self._engine_lock, AsyncExitStack() as stack:
             session = self.session
             if persist and session is None and self.session_factory is not None:
                 session = await stack.enter_async_context(self.session_factory())
             if persist and session is not None:
                 payload[RUN_SESSION_KEY] = session
+                payload[RUN_SAVE_TRADES_KEY] = self._save_held_trades
+                if hold_results and self.session_factory is not None:
+                    payload[RUN_HELD_KEY] = self._held
             run = await self.orchestrator.execute(context=context, initial_payload=payload)
             # A repeated event returns the earlier run, which is already saved.
             is_new = run.pipeline_run_id == context.pipeline_run_id
@@ -154,6 +184,86 @@ class IntelligencePipelineService:
                 await session.rollback()  # Clears a transaction left broken by a failed stage.
                 await self._persist_run(run, is_personal=is_personal, session=session)
             return run
+
+    async def save_held_results(self) -> None:
+        """Save what `hold_results` held back. It stays held if the database is down."""
+        held = self._held
+        if self.session_factory is None or not (held.trades or held.leaderboards or held.state):
+            return
+        async with self._engine_lock:
+            await self._save_held_trades()
+            async with self.session_factory() as session:
+                try:
+                    if self.engines is not None and held.leaderboards:
+                        boards = copy.copy(self.engines.leaderboard)
+                        boards.session = session
+                        for snapshot in held.leaderboards.values():
+                            await boards._persist_snapshot(snapshot, is_personal=False, commit=False)
+                    await save_state(session, held.state.values())
+                    await session.commit()
+                except (DataError, IntegrityError) as exc:
+                    # Trying again cannot fix this, and it must not block the trades that follow.
+                    await session.rollback()
+                    logger.error("Some pipeline results could not be saved: %s", exc.orig)
+            held.leaderboards.clear()
+            held.state.clear()
+
+    async def _save_held_trades(self) -> None:
+        trades = self._held.trades
+        count = len(trades)
+        if count and self.session_factory is not None:
+            async with self.session_factory() as session:
+                self.rejected_trades += await insert_trades(session, trades[:count])
+            del trades[:count]
+
+    async def close_quiet_windows(self, now: datetime | None = None) -> list[PipelineRunRecord]:
+        """Analyze windows that ended with no newer trade to close them.
+
+        Call this only when no trades are waiting to be processed. Otherwise a window could close
+        before its own trades were counted.
+        """
+        if self.engines is None:
+            return []
+        current = now or datetime.now(timezone.utc)
+        async with self._engine_lock:
+            quiet = self.engines.take_quiet_windows(current - QUIET_WINDOW_GRACE)
+        runs: list[PipelineRunRecord] = []
+        for close in quiet:
+            context = PipelineExecutionContext(
+                event_id=close.event_id,
+                correlation_id=close.event_id,
+                market=close.market,
+                exchange=close.exchange,
+                provider_code=close.provider_code,
+                instrument_id=close.instrument_id,
+                provider_instrument_key=close.provider_instrument_key,
+                timeframe=close.windows[0].aggregate.timeframe,
+                evaluation_cutoff=close.cutoff,
+                event_timestamp=close.cutoff,
+                processing_timestamp=current,
+                data_classification=close.data_classification,
+            )
+            try:
+                self._enforce_context_policy(context)
+                run = await self._run_with_engines(
+                    context,
+                    {WINDOW_CLOSE_KEY: close},
+                    persist=True,
+                    is_personal=False,
+                    hold_results=True,
+                )
+            except Exception as exc:  # One instrument must not stop the others.
+                logger.warning("Quiet window for %s was not analyzed: %s", close.provider_instrument_key, exc)
+                self.engines.retry_close(close, before=current - QUIET_WINDOW_GRACE)
+                continue
+            if run.failure_reason:
+                self.engines.retry_close(close, before=current - QUIET_WINDOW_GRACE)
+                logger.warning(
+                    "Quiet window for %s failed: %s", close.provider_instrument_key, run.failure_reason
+                )
+            runs.append(run)
+        await self.save_held_results()
+        return runs
 
     @staticmethod
     def _worth_saving(run: PipelineRunRecord) -> bool:

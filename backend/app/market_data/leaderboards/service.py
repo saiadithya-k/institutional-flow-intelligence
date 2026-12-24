@@ -150,7 +150,9 @@ class LeaderboardRankingService:
             await self._publish_events(snap, provider_code=provider_code, is_personal=is_personal)
         return snap
 
-    async def _persist_snapshot(self, snap: LeaderboardSnapshot, *, is_personal: bool) -> None:
+    async def _persist_snapshot(
+        self, snap: LeaderboardSnapshot, *, is_personal: bool, commit: bool = True
+    ) -> None:
         assert self.session is not None
         snap_table = PersonalFlowLeaderboardSnapshot if is_personal else MarketFlowLeaderboardSnapshot
         snap_uq = "uq_p_lb_snap_id_cutoff" if is_personal else "uq_lb_snap_id_cutoff"
@@ -232,7 +234,8 @@ class LeaderboardRankingService:
                 data_classification=snap.data_classification.value,
             )
         )
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
 
     async def _publish_events(
         self,

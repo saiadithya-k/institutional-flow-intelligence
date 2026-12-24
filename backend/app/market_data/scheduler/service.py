@@ -88,6 +88,7 @@ class WindowSchedulerService:
         persist: bool = True,
         publish_event: bool = True,
         raise_on_failure: bool = False,
+        hold_results: bool = False,
     ) -> EventAssignmentResult:
         t0 = time.perf_counter()
         proc_ts = processing_timestamp or datetime.now(timezone.utc)
@@ -152,6 +153,7 @@ class WindowSchedulerService:
                             initial_payload=envelope.payload,
                             persist=persist,
                             publish_event=False,
+                            hold_results=hold_results,
                         )
                     except Exception:
                         self.window_manager._jobs[job_id] = job.model_copy(

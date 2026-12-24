@@ -1,8 +1,10 @@
 """Supervised background Redis Streams worker with single-owner guard & reconnect."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import logging
+import time
 from typing import Any
 
 from app.events_backbone.schemas import StandardEventEnvelope
@@ -12,6 +14,8 @@ from app.market_data.scheduler.enums import WorkerState
 from app.market_data.scheduler.schemas import SchedulerConfig, WorkerStatusRecord
 
 logger = logging.getLogger(__name__)
+
+TRIM_EVERY = 5_000
 
 
 class SupervisedStreamWorker:
@@ -30,7 +34,15 @@ class SupervisedStreamWorker:
         backpressure: BackpressureController | None = None,
         on_heartbeat: Any = None,
         heartbeat_interval_seconds: float = 15.0,
+        save_batch: Callable[[], Awaitable[Any]] | None = None,
+        on_idle: Callable[[], Awaitable[Any]] | None = None,
+        trim_stream: bool = False,
     ) -> None:
+        """
+        `save_batch` writes results the handler held back; messages are acknowledged after it.
+        `on_idle` runs about once a second, but only when every waiting message was processed.
+        `trim_stream` deletes finished messages, for streams that only consumer groups read.
+        """
         if is_personal and not stream_name.startswith("ifi:personal:"):
             raise ValueError("Personal worker must consume an 'ifi:personal:*' stream.")
         if not is_personal and stream_name.startswith("ifi:personal:"):
@@ -46,6 +58,11 @@ class SupervisedStreamWorker:
         self.backpressure = backpressure or BackpressureController(config)
         self.on_heartbeat = on_heartbeat
         self.heartbeat_interval_seconds = max(1.0, heartbeat_interval_seconds)
+        self.save_batch = save_batch
+        self.on_idle = on_idle
+        self.trim_stream = trim_stream
+        self._processed_since_trim = 0
+        self._last_idle_at = 0.0
         self._last_emitted_heartbeat_at: datetime | None = None
 
         self.status = WorkerStatusRecord(
@@ -96,6 +113,10 @@ class SupervisedStreamWorker:
                 self.status.in_flight = self.backpressure.in_flight
                 return res
 
+        # Results left over from a failed save go first, before their messages are read again.
+        if self.save_batch is not None:
+            await self.save_batch()
+
         # 1. Process new messages
         recs = await self.backbone.consume_and_process(
             stream_name=self.stream_name,
@@ -104,6 +125,7 @@ class SupervisedStreamWorker:
             handler=_dispatch,
             count=self.config.batch_size,
             block_ms=50,
+            save_batch=self.save_batch,
         )
         processed += len(recs)
 
@@ -115,12 +137,20 @@ class SupervisedStreamWorker:
             handler=_dispatch,
             min_idle_ms=self.config.pending_claim_idle_ms,
             count=self.config.batch_size,
+            save_batch=self.save_batch,
         )
         processed += len(recovered)
 
         if processed > 0:
             self.status.processed_count += processed
             self.status.last_successful_processing_at = datetime.now(timezone.utc)
+            self._processed_since_trim += processed
+        elif self.on_idle is not None and time.monotonic() - self._last_idle_at >= 1.0:
+            self._last_idle_at = time.monotonic()
+            await self.on_idle()
+        if self.trim_stream and self._processed_since_trim >= TRIM_EVERY:
+            self._processed_since_trim = 0
+            await self.backbone.consumer_manager.trim_acknowledged(stream_name=self.stream_name)
 
         self.status.state = (
             WorkerState.DEGRADED if self.backpressure.is_degraded else WorkerState.RUNNING
@@ -143,7 +173,9 @@ class SupervisedStreamWorker:
         self.status.state = WorkerState.RUNNING
         while not self._stop_event.is_set():
             try:
-                await self.run_once()
+                if await self.run_once():
+                    await asyncio.sleep(0)
+                    continue  # More may be waiting, so do not pause.
             except asyncio.CancelledError:
                 break
             except Exception as exc:

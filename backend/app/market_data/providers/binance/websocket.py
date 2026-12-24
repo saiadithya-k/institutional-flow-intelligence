@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
 import logging
@@ -37,11 +37,13 @@ class BinanceWebSocketManager:
         max_buffer_size: int = 1000,
         event_publisher: BinanceEventPublisher | None = None,
         connect_fn: Callable[..., Any] | None = None,
+        on_message: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.ws_base_url = ws_base_url.rstrip("/")
         self.max_buffer_size = max_buffer_size
         self.event_publisher = event_publisher
         self._connect_fn = connect_fn or websockets.connect
+        self.on_message = on_message
 
         self.backoff = ExponentialBackoffPolicy(
             BackoffConfig(
@@ -176,6 +178,11 @@ class BinanceWebSocketManager:
 
         self._last_message_at = datetime.now(timezone.utc)
         self._buffer.append(parsed)
+        if self.on_message is not None:
+            try:
+                await self.on_message(parsed)
+            except (KeyError, TypeError, ValueError) as exc:
+                logger.warning("Skipped an unreadable Binance message: %r", exc)
         return True
 
     async def _publish_status_event(self, event_type: EventType, reason: str) -> None:

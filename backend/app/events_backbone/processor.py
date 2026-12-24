@@ -86,8 +86,12 @@ class ReliableEventProcessor:
         raw_fields: dict[str, Any],
         handler: EventHandler,
         delivery_attempt: int = 1,
+        acknowledge: bool = True,
     ) -> EventProcessingRecordSchema:
-        """Process a single Redis Stream entry with durable idempotency & XACK-last."""
+        """Process a single Redis Stream entry with durable idempotency & XACK-last.
+
+        With `acknowledge=False` the caller must save the results and then call `acknowledge_batch`.
+        """
         t0 = time.perf_counter()
         is_personal_stream = stream_name.startswith("ifi:personal:")
 
@@ -234,6 +238,9 @@ class ReliableEventProcessor:
                     attempts=delivery_attempt,
                 )
 
+            if not acknowledge:
+                return rec
+
             # Step 8: Explicit XACK only after durable processing & persistence
             try:
                 await self.consumer_manager.acknowledge(
@@ -260,6 +267,35 @@ class ReliableEventProcessor:
                 # DB persistence already succeeded (state=PROCESSED); redelivery will hit idempotency
                 pass
             return rec
+
+    async def acknowledge_batch(
+        self, records: list[EventProcessingRecordSchema]
+    ) -> list[EventProcessingRecordSchema]:
+        """XACK records processed with `acknowledge=False`, after their results are saved."""
+        waiting = [r for r in records if r.state == EventProcessingState.PROCESSED]
+        if not waiting:
+            return records
+        first = waiting[0]
+        try:
+            await self.consumer_manager.acknowledge(
+                stream_name=first.stream_name,
+                group_name=first.consumer_group,
+                stream_id=[r.stream_id for r in waiting],
+                consumer_name=first.consumer_name,
+            )
+        except Exception:
+            return records  # The results are saved; redelivery will find them already processed.
+        now_ts = datetime.now(timezone.utc)
+        self.metrics.messages_acknowledged += len(waiting)
+        out: list[EventProcessingRecordSchema] = []
+        for rec in records:
+            if rec.state == EventProcessingState.PROCESSED:
+                rec = rec.model_copy(
+                    update={"state": EventProcessingState.ACKNOWLEDGED, "acknowledged_at": now_ts}
+                )
+                self.idempotency.put_record(rec)
+            out.append(rec)
+        return out
 
     async def _send_to_dlq(
         self,
