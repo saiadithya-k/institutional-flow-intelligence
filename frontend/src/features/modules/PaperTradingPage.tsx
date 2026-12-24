@@ -11,6 +11,7 @@ import { EmptyState, ErrorState } from "@/components/ui/StatePanels";
 import { Tabs } from "@/components/ui/Tabs";
 import { useToast } from "@/components/ui/ToastProvider";
 import { formatTimestamp } from "@/lib/format";
+import { PAPER_EXCHANGES } from "@/lib/paperExchanges";
 import { apiRequest } from "@/services/apiClient";
 import { ApiError, PaperAccountItem } from "@/types/api";
 
@@ -27,7 +28,8 @@ export const PaperTradingPage: React.FC = () => {
   const [orderSymbol, setOrderSymbol] = useState("RELIANCE");
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
   const [orderQty, setOrderQty] = useState("5");
-  const [orderPrice, setOrderPrice] = useState("2500");
+  const [orderExchange, setOrderExchange] = useState("NSE");
+  const [limitPrice, setLimitPrice] = useState("");
 
   const accountsQ = useQuery({
     queryKey: ["paper-accounts"],
@@ -86,18 +88,19 @@ export const PaperTradingPage: React.FC = () => {
   });
 
   const orderMut = useMutation({
-    mutationFn: () =>
+    // The server sets the market price. A new key per click stops a resent request from filling twice.
+    mutationFn: (idempotencyKey: string) =>
       apiRequest<Record<string, unknown>>("/paper/orders", {
         method: "POST",
         body: {
           account_id: activeId,
+          idempotency_key: idempotencyKey,
           symbol: orderSymbol.trim().toUpperCase(),
-          market: "NSE",
+          exchange: orderExchange,
           side: orderSide,
-          order_type: "LIMIT",
-          quantity: Number(orderQty) || 1,
-          limit_price: Number(orderPrice) || 100,
-          reference_price: Number(orderPrice) || 100,
+          order_type: limitPrice.trim() ? "LIMIT" : "MARKET",
+          quantity: orderQty,
+          limit_price: limitPrice.trim() || null,
         },
       }),
     onSuccess: (res) => {
@@ -110,7 +113,7 @@ export const PaperTradingPage: React.FC = () => {
       void qc.invalidateQueries({ queryKey: ["paper-reconstruct", activeId] });
       pushToast({ title: "Simulated Order Processed", description: `Lifecycle: ${String(res.status ?? "RECORDED")}` });
     },
-    onError: (err) => pushToast({ title: "Order Rejected", description: err instanceof ApiError ? err.message : "Failed" }),
+    onError: (err) => pushToast({ title: "Order Not Placed", description: err instanceof ApiError ? err.message : "Failed" }),
   });
 
   const acctCols: ColumnDef<PaperAccountItem>[] = [
@@ -147,7 +150,7 @@ export const PaperTradingPage: React.FC = () => {
           tone="accent"
         />
         <MetricCard label="Open Positions" value={positionsQ.data?.items.length ?? 0} tone="cyan" />
-        <MetricCard label="Ledger Entries" value={ledgerQ.data?.items.length ?? 0} subtext={reconstructQ.data?.ledger_consistent ? "Ledger Verified" : undefined} />
+        <MetricCard label="Ledger Entries" value={ledgerQ.data?.items.length ?? 0} subtext={reconstructQ.data?.integrity_ok ? "Ledger Verified" : undefined} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -182,7 +185,7 @@ export const PaperTradingPage: React.FC = () => {
               columns={[
                 { key: "sym", header: "Symbol", render: (r) => <span className="font-mono text-[#f19b65]">{String(r.symbol ?? "—")}</span> },
                 { key: "qty", header: "Qty", align: "right", render: (r) => <span>{String(r.quantity ?? 0)}</span> },
-                { key: "avg", header: "Avg Entry", align: "right", render: (r) => <span>{String(r.average_cost ?? "—")}</span> },
+                { key: "avg", header: "Avg Entry", align: "right", render: (r) => <span>{String(r.avg_entry_price ?? "—")}</span> },
               ]}
               rows={positionsQ.data?.items ?? []}
               rowKey={(r) => String(r.symbol ?? Math.random())}
@@ -196,7 +199,7 @@ export const PaperTradingPage: React.FC = () => {
                 { key: "sym", header: "Symbol", render: (r) => <span className="font-mono">{String(r.symbol ?? "—")}</span> },
                 { key: "side", header: "Side", render: (r) => <Badge tone={r.side === "BUY" ? "positive" : "negative"}>{String(r.side ?? "—")}</Badge> },
                 { key: "qty", header: "Qty", align: "right", render: (r) => <span>{String(r.quantity ?? 0)}</span> },
-                { key: "px", header: "Fill Price", align: "right", render: (r) => <span>{String(r.price ?? "—")}</span> },
+                { key: "px", header: "Fill Price", align: "right", render: (r) => <span>{String(r.fill_price ?? "—")}</span> },
               ]}
               rows={tradesQ.data?.items ?? []}
               rowKey={(r) => String(r.trade_id ?? Math.random())}
@@ -208,9 +211,9 @@ export const PaperTradingPage: React.FC = () => {
             <DataTable
               columns={[
                 { key: "type", header: "Entry Type", render: (r) => <span className="font-mono">{String(r.entry_type ?? "—")}</span> },
-                { key: "amt", header: "Amount", align: "right", render: (r) => <span>{String(r.amount ?? "0")}</span> },
-                { key: "bal", header: "Balance After", align: "right", render: (r) => <span>{String(r.balance_after ?? "—")}</span> },
-                { key: "ts", header: "Timestamp", align: "right", render: (r) => <span>{formatTimestamp(String(r.created_at ?? ""))}</span> },
+                { key: "amt", header: "Amount", align: "right", render: (r) => <span>{(Number(r.cash_after) - Number(r.cash_before)).toFixed(2)}</span> },
+                { key: "bal", header: "Balance After", align: "right", render: (r) => <span>{String(r.cash_after ?? "—")}</span> },
+                { key: "ts", header: "Timestamp", align: "right", render: (r) => <span>{formatTimestamp(String(r.executed_at ?? ""))}</span> },
               ]}
               rows={ledgerQ.data?.items ?? []}
               rowKey={(r) => String(r.entry_id ?? Math.random())}
@@ -220,10 +223,10 @@ export const PaperTradingPage: React.FC = () => {
             />
           ) : (
             <div className="terminal-panel p-4 grid grid-cols-2 gap-3 text-xs font-mono">
-              <div>Performance Return: <span className="text-[#3ee08f]">{String(perfQ.data?.return_pct ?? 0)}%</span></div>
-              <div>Total Trades: <span className="text-white">{String(perfQ.data?.total_trades ?? tradesQ.data?.items.length ?? 0)}</span></div>
-              <div>Reconstructed Cash: <span className="text-[#2dd4bf]">{String(reconstructQ.data?.reconstructed_cash ?? activeAccount.cash_balance)}</span></div>
-              <div>Audit Consistent: <span className="text-[#3ee08f]">{String(reconstructQ.data?.consistent ?? true)}</span></div>
+              <div>Performance Return: <span className="text-[#3ee08f]">{String(perfQ.data?.total_return_pct ?? "—")}%</span></div>
+              <div>Total Trades: <span className="text-white">{String(perfQ.data?.trades_count ?? tradesQ.data?.items.length ?? 0)}</span></div>
+              <div>Reconstructed Cash: <span className="text-[#2dd4bf]">{String(reconstructQ.data?.reconstructed_cash ?? "—")}</span></div>
+              <div>Audit Consistent: <span className={reconstructQ.data?.integrity_ok ? "text-[#3ee08f]" : "text-[#f26b6b]"}>{reconstructQ.data ? (reconstructQ.data.integrity_ok ? "Yes" : "No") : "Not checked"}</span></div>
             </div>
           )}
         </div>
@@ -262,14 +265,29 @@ export const PaperTradingPage: React.FC = () => {
                     </select>
                   </div>
                   <Input label="Quantity" type="number" min={1} value={orderQty} onChange={(e) => setOrderQty(e.target.value)} />
-                  <Input label="Reference & Limit Price" type="number" min={1} value={orderPrice} onChange={(e) => setOrderPrice(e.target.value)} />
+                  <div>
+                    <label htmlFor="paper-exchange" className="block text-[11px] font-medium uppercase tracking-wider text-[#9c948c] mb-1.5">Exchange</label>
+                    <select
+                      id="paper-exchange"
+                      value={orderExchange}
+                      onChange={(e) => setOrderExchange(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg bg-[#0d0c0a] border border-white/[0.09] text-xs text-[#f5f2ef]"
+                    >
+                      {PAPER_EXCHANGES.map((x) => <option key={x} value={x}>{x}</option>)}
+                    </select>
+                  </div>
+                  <Input label="Limit Price (optional)" type="number" min={0} placeholder="Market order" value={limitPrice} onChange={(e) => setLimitPrice(e.target.value)} />
                 </div>
-                <Button onClick={() => orderMut.mutate()} disabled={orderMut.isPending} className="w-full">
+                <p className="text-[11px] text-[#857e76]">
+                  Orders fill at the latest market price saved by the server. Without a recent price, the order is not placed.
+                </p>
+                <Button onClick={() => orderMut.mutate(crypto.randomUUID())} disabled={orderMut.isPending || !(Number(orderQty) > 0)} className="w-full">
                   {orderMut.isPending ? "Simulating..." : "Submit Simulated Paper Order"}
                 </Button>
                 {lastOrderOutcome && (
                   <div className="rounded-lg bg-[#0b0a09] border border-white/[0.07] p-3 text-[11px] font-mono text-[#d6cfc7] overflow-x-auto">
-                    Order Status: <strong className="text-[#3ee08f]">{String(lastOrderOutcome.status ?? "RECORDED")}</strong> · Risk: {String(lastOrderOutcome.risk_decision ?? "Checked")}
+                    Order Status: <strong className="text-[#3ee08f]">{String(lastOrderOutcome.status ?? "RECORDED")}</strong> · Risk: {String(lastOrderOutcome.risk_decision ?? "—")} · Market price: {String(lastOrderOutcome.reference_price ?? "—")}
+                    {lastOrderOutcome.rejection_reason ? <div>{String(lastOrderOutcome.rejection_reason)}</div> : null}
                   </div>
                 )}
               </div>

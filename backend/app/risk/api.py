@@ -10,7 +10,7 @@ from app.core.exceptions import IFIException
 from app.database.session import get_db_session
 from app.paper_trading.service import PaperTradingService
 from app.risk.schemas import (
-    RiskEvaluationRequest,
+    RiskCheckRequest,
     RiskLimitsConfig,
 )
 from app.risk.service import RiskManagementService
@@ -158,22 +158,14 @@ async def update_risk_limits(
 
 @router.post("/evaluate", summary="Deterministically evaluate an order against risk constraints")
 async def evaluate_risk(
-    body: RiskEvaluationRequest,
+    body: RiskCheckRequest,
     request: Request,
     principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.RISK_READ)),
     x_ifi_owner: str | None = Header(default=None, alias="X-IFI-Owner"),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     paper_svc = _get_paper_service(request)
-    risk_svc = _get_risk_service(request)
     owner = _verified_owner(paper_svc, principal, x_ifi_owner)
-    if body.portfolio is None:
-        acct = await paper_svc._get_owned_account(
-            account_id=body.order.account_id,
-            owner_id=owner,
-            session=session,
-        )
-        body.portfolio = await paper_svc.build_portfolio_context(account=acct, session=session)
-    decision = await risk_svc.evaluate(body, session=session)
+    decision = await paper_svc.check_risk(owner_id=owner, req=body, session=session)
     await session.commit()
     return decision.model_dump(mode="json")

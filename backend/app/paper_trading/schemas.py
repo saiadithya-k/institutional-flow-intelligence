@@ -4,9 +4,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.entitlements.enums import DataAccessScope
 from app.paper_trading.enums import LedgerEntryType, PaperOrderStatus, PaperOrderType
 from app.risk.enums import OrderSide
 
@@ -42,25 +41,19 @@ class PaperAccountResponse(BaseModel):
 
 
 class PlacePaperOrderRequest(BaseModel):
+    """What a user may choose. The server sets the price, fees, market hours and provider itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
     account_id: UUID
     idempotency_key: str = Field(min_length=4, max_length=160)
     symbol: str = Field(min_length=1, max_length=64)
-    instrument_id: int | None = None
     exchange: str = Field(default="NSE", min_length=1, max_length=32)
-    sector: str | None = None
-    provider_code: str = Field(default="UPSTOX", min_length=1, max_length=64)
-    access_scope: DataAccessScope = DataAccessScope.PERSONAL
     side: OrderSide
     order_type: PaperOrderType = PaperOrderType.MARKET
     quantity: Decimal
     limit_price: Decimal | None = None
     stop_price: Decimal | None = None
-    reference_price: Decimal
-    price_timestamp: datetime
-    is_trading_session_open: bool = True
-    is_instrument_eligible: bool = True
-    available_fill_quantity: Decimal | None = Field(default=None, gt=0)
-    cost_config: TransactionCostConfig | None = None
 
 
 class PaperOrderResponse(BaseModel):

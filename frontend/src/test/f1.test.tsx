@@ -299,6 +299,31 @@ describe("F1-R2 Institutional Terminal Verification", () => {
     expect(await screen.findByText(/PAPER ONLY EXECUTION MODE/i)).toBeInTheDocument();
   });
 
+  it("sends paper orders without a price and shows the server's price", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    mockHealthyEndpoints();
+    const base = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/paper/orders")) {
+        sent.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ status: "FILLED", risk_decision: "APPROVED", reference_price: "101.5" }), { status: 200 });
+      }
+      if (url.endsWith("/paper/accounts")) {
+        const account = { account_id: "a-1", name: "Desk", base_currency: "INR", cash_balance: "1000", realized_pnl: "0" };
+        return new Response(JSON.stringify({ items: [account], total: 1 }), { status: 200 });
+      }
+      return base(input, init);
+    });
+    renderApp("/paper-trading");
+    fireEvent.click(await screen.findByRole("button", { name: /Submit Simulated Paper Order/i }));
+    expect(await screen.findByText(/Market price: 101.5/i)).toBeInTheDocument();
+    expect(Object.keys(sent[0]).sort()).toEqual(
+      ["account_id", "exchange", "idempotency_key", "limit_price", "order_type", "quantity", "side", "symbol"]
+    );
+    expect(sent[0]).toMatchObject({ order_type: "MARKET", limit_price: null, exchange: "NSE" });
+  });
+
   it("renders F2 Institutional Flow Workstation in honest Live API mode by default", async () => {
     mockHealthyEndpoints();
     renderApp("/institutional-flow");
