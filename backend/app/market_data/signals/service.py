@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_framework.events import AgentEvent, EventType
+from app.core.bounded import RecentKeys
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
 from app.market_data.signals.engine import InstitutionalFlowSignalEngine
@@ -45,7 +46,7 @@ class InstitutionalFlowSignalService:
         self.redis = redis_client
         # Saves user actions when the service itself holds no session, as in the running app.
         self.save_hook: Callable[[list[FlowSignalRecord]], Awaitable[None]] | None = None
-        self._published_keys: set[str] = set()
+        self._published_keys = RecentKeys()
         self.published_events: int = 0
 
     def _infer_provider_and_classification(

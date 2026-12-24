@@ -11,6 +11,7 @@ from app.agent_framework.config import AgentConfig
 from app.agent_framework.events import EventType, STREAM_NAMES
 from app.agent_framework.types import AgentHealthReport, AgentRole, AgentState, HealthStatus
 from app.agents.schemas import AgentExecutionInput, AgentExecutionResult, AgentRuntimeMetrics
+from app.core.bounded import RecentKeys
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
 from app.events_backbone.schemas import StandardEventEnvelope
@@ -36,7 +37,7 @@ class BaseOperationalAgent(BaseAgent):
             state=self.state.value,
             health_status=self.health_status.value,
         )
-        self._emitted_keys: set[str] = set()
+        self._emitted_keys = RecentKeys()
 
     async def on_initialize(self) -> None:
         self.runtime_metrics.state = self.state.value

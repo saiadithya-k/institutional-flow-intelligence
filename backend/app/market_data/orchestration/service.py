@@ -13,6 +13,7 @@ from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent_framework.events import AgentEvent, EventType
+from app.core.bounded import RecentKeys
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
 from app.market_data.flow.service import insert_trades
@@ -98,7 +99,7 @@ class IntelligencePipelineService:
         self._held = HeldResults()
         self.rejected_trades: int = 0
         self.redis = redis_client
-        self._published_keys: set[str] = set()
+        self._published_keys = RecentKeys()
         self.published_events: int = 0
 
     def _enforce_context_policy(self, ctx: PipelineExecutionContext) -> bool:

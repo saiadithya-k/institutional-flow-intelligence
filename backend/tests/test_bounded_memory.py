@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core.bounded import RecentKeys
 from app.events_backbone.enums import DlqDisposition
 from app.events_backbone import idempotency, processor
 from app.market_data.flow import aggregation, cumulative_delta
@@ -164,3 +165,11 @@ def test_limits_cover_what_detection_reads() -> None:
     from app.market_data.orchestration.engine_stages import HISTORY_WINDOWS
 
     assert aggregation.MAX_WINDOWS_PER_SERIES > HISTORY_WINDOWS
+
+
+def test_recent_keys_forget_only_the_oldest() -> None:
+    keys = RecentKeys(limit=3)
+    for key in ("a", "b", "c", "c", "d"):
+        keys.add(key)
+    assert len(keys) == 3
+    assert "a" not in keys and all(k in keys for k in ("b", "c", "d"))

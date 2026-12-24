@@ -1,6 +1,7 @@
 """Audit logging interfaces and structured implementation for agent actions."""
 
 from abc import ABC, abstractmethod
+from collections import deque
 from datetime import datetime, timezone
 import logging
 from typing import Any
@@ -39,7 +40,7 @@ class StructuredAuditLogger(AuditLogger):
 
     def __init__(self) -> None:
         self._logger = logging.getLogger("ifi.audit")
-        self._records: list[AuditRecord] = []
+        self._records: deque[AuditRecord] = deque(maxlen=1_000)
 
     async def record(self, entry: AuditRecord) -> None:
         """Store audit record in memory and emit structured log entry."""

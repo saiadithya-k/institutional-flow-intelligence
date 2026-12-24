@@ -1,5 +1,6 @@
 """PipelineMonitoringService aggregating M2.4.1-M2.4.4 telemetry, diagnostics, and alerts."""
 
+from collections import deque
 from datetime import datetime, timezone
 import re
 from typing import Any
@@ -76,7 +77,7 @@ class PipelineMonitoringService:
         self.dlq_growth_threshold = dlq_growth_threshold
         self.backlog_threshold = backlog_threshold
 
-        self._diagnostics: list[DiagnosticRecord] = []
+        self._diagnostics: deque[DiagnosticRecord] = deque(maxlen=1_000)
         self._alerts: dict[str, DiagnosticAlertRecord] = {}
         self._consumers: dict[str, ConsumerHealthSnapshot] = {}
         self._scheduler_jobs: dict[str, dict[str, Any]] = {}

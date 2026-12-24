@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_framework.events import AgentEvent, EventType
+from app.core.bounded import RecentKeys
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
 from app.market_data.confirmation.engine import MultiTimeframeConfirmationEngine
@@ -42,7 +43,7 @@ class MultiTimeframeConfirmationService:
         self.engine = engine or MultiTimeframeConfirmationEngine()
         self.session = session
         self.redis = redis_client
-        self._published_keys: set[str] = set()
+        self._published_keys = RecentKeys()
         self.published_events: int = 0
 
     async def evaluate_confirmation(
