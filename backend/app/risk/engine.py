@@ -154,10 +154,11 @@ def evaluate_order_risk(
         except DataAccessDeniedError as exc:
             triggered.append(f"PROVIDER_ENTITLEMENT_DENIED:{exc.decision.reason_code}")
 
-    # 5. Portfolio loss protection
-    if metrics.daily_loss_pct > limits.max_daily_loss_pct:
+    # 5. Portfolio loss protection. A stop-loss sale limits the loss, so a loss must not block it.
+    loss_limits_apply = not (order.is_stop_loss_exit and order.side == OrderSide.SELL)
+    if loss_limits_apply and metrics.daily_loss_pct > limits.max_daily_loss_pct:
         triggered.append("MAX_DAILY_LOSS_EXCEEDED")
-    if metrics.drawdown_pct > limits.max_drawdown_pct:
+    if loss_limits_apply and metrics.drawdown_pct > limits.max_drawdown_pct:
         triggered.append("MAX_PORTFOLIO_DRAWDOWN_EXCEEDED")
     for p in metrics.positions:
         if p.symbol == order.symbol and order.side == OrderSide.BUY and p.position_loss_pct > limits.max_position_loss_pct:

@@ -86,6 +86,7 @@ class RiskOrderInput(BaseModel):
     price_timestamp: datetime
     is_trading_session_open: bool = True
     is_instrument_eligible: bool = True
+    is_stop_loss_exit: bool = False
     estimated_fees: Decimal = Field(default=Decimal("0"), ge=0)
 
 

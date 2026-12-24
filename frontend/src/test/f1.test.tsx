@@ -324,6 +324,40 @@ describe("F1-R2 Institutional Terminal Verification", () => {
     expect(sent[0]).toMatchObject({ order_type: "MARKET", limit_price: null, exchange: "NSE" });
   });
 
+  it("lists waiting paper orders and cancels one", async () => {
+    let cancelled = 0;
+    mockHealthyEndpoints();
+    const base = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (url.endsWith("/paper/accounts")) {
+        return json({ items: [{ account_id: "a-1", name: "Desk", base_currency: "INR", cash_balance: "1000", realized_pnl: "0" }], total: 1 });
+      }
+      if (url.endsWith("/paper/orders/o-1/cancel") && init?.method === "POST") {
+        cancelled += 1;
+        return json({ order_id: "o-1", status: "CANCELLED" });
+      }
+      if (url.endsWith("/paper/accounts/a-1/orders")) {
+        const order = { side: "BUY", order_type: "LIMIT", quantity: "10", filled_quantity: "0", limit_price: "95" };
+        return json({
+          items: [
+            { ...order, order_id: "o-1", symbol: "WAITS", status: cancelled ? "CANCELLED" : "PENDING_TRIGGER" },
+            { ...order, order_id: "o-2", symbol: "DONE", status: "FILLED" },
+          ],
+        });
+      }
+      return base(input, init);
+    });
+    renderApp("/paper-trading");
+    fireEvent.click(await screen.findByRole("button", { name: /Waiting Orders/i }));
+    expect(await screen.findByText("WAITS")).toBeInTheDocument();
+    expect(screen.queryByText("DONE")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("0 Waiting Orders")).toBeInTheDocument();
+    expect(cancelled).toBe(1);
+  });
+
   it("renders F2 Institutional Flow Workstation in honest Live API mode by default", async () => {
     mockHealthyEndpoints();
     renderApp("/institutional-flow");

@@ -158,7 +158,7 @@ async def discard_dead_letter(
 ) -> dict[str, Any]:
     svc = _get_service(request)
     try:
-        res = svc.dlq_service.discard(
+        res = await svc.discard_dlq(
             dlq_id=dlq_id,
             operator=operator,
             reason=reason,

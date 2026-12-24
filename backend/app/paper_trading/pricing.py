@@ -95,6 +95,10 @@ class PaperPriceService:
             is_eligible=instrument.status == "ACTIVE" and venue.is_active,
         )
 
+    def is_allowed(self, price: ServerPrice) -> bool:
+        """Whether the price's provider may still be used for paper trading."""
+        return self._allowed(price.provider_code, price.access_scope)
+
     def _allowed(self, provider: str, scope: DataAccessScope) -> bool:
         return self.policy_service is None or self.policy_service.check_access(
             provider, DataPurpose.PAPER_TRADING, scope, record_metrics=False

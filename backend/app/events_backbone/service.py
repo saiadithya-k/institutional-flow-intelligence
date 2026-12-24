@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.entitlements.enums import DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
 from app.events_backbone.consumer_group import RedisStreamConsumerManager
+from app.events_backbone.dead_letter_store import DeadLetterStore
 from app.events_backbone.dlq_replay import DeadLetterAndReplayService
 from app.events_backbone.enums import EventProcessingState
 from app.events_backbone.idempotency import EventIdempotencyService
@@ -22,7 +23,7 @@ from app.events_backbone.models import (
     PersonalEventDeadLetter,
     PersonalEventProcessingRecord,
 )
-from app.events_backbone.processor import EventHandler, ReliableEventProcessor
+from app.events_backbone.processor import MAX_DLQ_RECORDS, EventHandler, ReliableEventProcessor
 from app.events_backbone.schemas import (
     BackboneMetrics,
     DeadLetterRecordSchema,
@@ -166,6 +167,29 @@ class EventBackboneService:
             results = await self.processor.acknowledge_batch(results)
         return results
 
+    async def use_dead_letter_store(self, store: DeadLetterStore) -> int:
+        """Save failed events from now on, and load those still waiting from before a restart."""
+        self.processor.dead_letter_store = store
+        known = {d.dlq_id for d in self.processor.dlq_records}
+        saved = [d for d in await store.load(MAX_DLQ_RECORDS) if d.dlq_id not in known]
+        self.processor.dlq_records[:0] = saved
+        return len(saved)
+
+    async def _save_decision(self, dlq_id: UUID) -> None:
+        store = self.processor.dead_letter_store
+        record = self.dlq_service.get_dlq(dlq_id, include_personal=True)
+        if store is not None and record is not None:
+            await store.save(record)
+
+    async def discard_dlq(
+        self, *, dlq_id: UUID, operator: str, reason: str, include_personal: bool = False
+    ) -> DeadLetterRecordSchema:
+        record = self.dlq_service.discard(
+            dlq_id=dlq_id, operator=operator, reason=reason, include_personal=include_personal
+        )
+        await self._save_decision(dlq_id)
+        return record
+
     async def replay_dlq(
         self,
         *,
@@ -180,6 +204,8 @@ class EventBackboneService:
             handler=handler,
             include_personal=include_personal,
         )
+        if res.outcome in ("REPLAYED", "REPUBLISHED_TO_STREAM"):
+            await self._save_decision(dlq_id)
         if self.session is not None:
             self.session.add(
                 EventReplayHistory(

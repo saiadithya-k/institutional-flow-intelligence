@@ -130,6 +130,20 @@ async def list_paper_positions(
     return {"items": [p.model_dump(mode="json") for p in items], "total": len(items)}
 
 
+@router.get("/paper/accounts/{account_id}/orders", summary="List the newest paper orders for an owned account")
+async def list_paper_orders(
+    account_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.PAPER_READ)),
+    x_ifi_owner: str | None = Header(default=None, alias="X-IFI-Owner"),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    svc = _get_paper_service(request)
+    owner = _verified_owner(svc, principal, x_ifi_owner)
+    items = await svc.list_orders(account_id=account_id, owner_id=owner, session=session)
+    return {"items": [o.model_dump(mode="json") for o in items], "total": len(items)}
+
+
 @router.get("/paper/accounts/{account_id}/trades", summary="List simulated paper trades for an owned account")
 async def list_paper_trades(
     account_id: UUID,

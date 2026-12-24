@@ -1,6 +1,7 @@
 """Lifespan bootstrap for operational IFI agents, supervised workers, and scheduler jobs."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 import logging
 import time
@@ -60,6 +61,8 @@ class AgentAndWorkerRuntimeBootstrap:
         self.registry = AgentRegistry()
         self.lifecycle = AgentLifecycleManager(self.registry)
         self._scheduler_task: asyncio.Task[None] | None = None
+        self._jobs: list[tuple[str, float, Callable[[], Awaitable[Any]]]] = []
+        self._job_tasks: list[asyncio.Task[None]] = []
         self._running = False
         self._history_pruned_at = float("-inf")
         self._registered_job_ids: tuple[str, ...] = (
@@ -109,6 +112,18 @@ class AgentAndWorkerRuntimeBootstrap:
         for ag in agents:
             if self.registry.get(ag.agent_id) is None:
                 self.registry.register(ag)
+
+    def add_job(self, name: str, every_seconds: float, run: Callable[[], Awaitable[Any]]) -> None:
+        """Add a job to run repeatedly once the scheduler starts. Each job has its own task."""
+        self._jobs.append((name, every_seconds, run))
+
+    async def _repeat(self, name: str, every_seconds: float, run: Callable[[], Awaitable[Any]]) -> None:
+        while True:
+            try:
+                await run()
+            except Exception as exc:
+                logger.warning("Job '%s' failed and will run again later: %s", name, exc)
+            await asyncio.sleep(every_seconds)
 
     async def start(self, *, start_workers: bool | None = None) -> None:
         """Initialize agents, register jobs, and optionally start background workers & scheduler."""
@@ -197,6 +212,7 @@ class AgentAndWorkerRuntimeBootstrap:
             if self.settings.ENABLE_SCHEDULER_JOBS and self._scheduler_task is None:
                 self._running = True
                 self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+                self._job_tasks = [asyncio.create_task(self._repeat(*job)) for job in self._jobs]
 
     async def run_scheduled_cycle(self) -> bool:
         """Execute one distributed-lock-protected scheduler cycle across operational agents."""
@@ -274,6 +290,10 @@ class AgentAndWorkerRuntimeBootstrap:
     async def stop(self) -> None:
         """Gracefully stop scheduler loop, supervised workers, and all operational agents."""
         self._running = False
+        for task in self._job_tasks:
+            task.cancel()
+        await asyncio.gather(*self._job_tasks, return_exceptions=True)
+        self._job_tasks = []
         if self._scheduler_task is not None:
             self._scheduler_task.cancel()
             try:
