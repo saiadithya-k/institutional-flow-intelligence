@@ -175,6 +175,24 @@ async def prune_history(session_factory: async_sessionmaker[AsyncSession]) -> in
     return deleted
 
 
+async def prune_trades(session_factory: async_sessionmaker[AsyncSession], keep_days: int) -> int:
+    """Delete single trades older than `keep_days`. The results calculated from them stay."""
+    deleted = 0
+    async with session_factory() as session:
+        while True:
+            result = await session.execute(
+                text(
+                    "DELETE FROM trade_flow_observations WHERE id IN (SELECT id FROM trade_flow_observations"
+                    " WHERE source_timestamp < now() - make_interval(days => :days) LIMIT 20000)"
+                ),
+                {"days": keep_days},
+            )
+            await session.commit()  # Small steps, so new trades can be saved in between.
+            deleted += result.rowcount
+            if result.rowcount == 0:
+                return deleted
+
+
 def _trade_from_row(row: TradeFlowObservation) -> TradeFlowClassificationResult:
     return TradeFlowClassificationResult(
         observation_id=row.id,

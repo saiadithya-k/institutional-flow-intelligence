@@ -190,3 +190,40 @@ async def test_historical_candle_and_trade_sync_deduplication(
 
     await http_client.aclose()
 
+
+
+async def test_unfinished_candle_is_corrected_and_finished_one_is_not(ts_session: AsyncSession) -> None:
+    """A candle saved before it closed gets its final values on a later run."""
+    hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    open_ms = int(hour.timestamp() * 1000)
+
+    class Provider:
+        def __init__(self) -> None:
+            self.close = "101.0"
+
+        async def fetch_klines(self, **_):
+            def row(start: int, close: str) -> list:
+                return [start, "100.0", "110.0", "90.0", close, "1.0", start + 3_599_999, "100.0", 1, "1.0", "100.0", "0"]
+
+            return [
+                parse_and_validate_kline(row(t, self.close), symbol="BTCUSDT", timeframe="1h")
+                for t in (open_ms - 3_600_000, open_ms)
+            ]
+
+    provider = Provider()
+    service = BinanceIngestionService(
+        session=ts_session,
+        provider=provider,  # type: ignore[arg-type]
+        settings=Settings(APP_ENV="testing", DATABASE_URL=TEST_PG_URL, REDIS_URL="redis://localhost/15"),
+        policy_service=make_test_policy_service(["BINANCE"]),
+    )
+
+    async def closes() -> list[Decimal]:
+        rows = await ts_session.scalars(select(MarketCandle.close).order_by(MarketCandle.open_time))
+        return list(rows)
+
+    for close, saved in (("101.0", ["101", "101"]), ("105.0", ["101", "105"])):
+        provider.close = close
+        res = await service.sync_historical_candles(symbols=["BTCUSDT"], timeframes=["1h"])
+        assert res["errors"] == []
+        assert await closes() == [Decimal(v) for v in saved]

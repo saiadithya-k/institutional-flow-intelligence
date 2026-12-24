@@ -21,6 +21,7 @@ from app.market_data.providers.alpaca.provider import AlpacaProvider
 from app.market_data.providers.alpaca.websocket import AlpacaWebSocketManager
 from app.market_data.providers.binance.events import BinanceEventPublisher
 from app.market_data.providers.binance.provider import BinanceSpotProvider
+from app.market_data.providers.binance.updates import update_binance_candles
 from app.market_data.providers.binance.websocket import BinanceWebSocketManager
 from app.market_data.providers.frankfurter.provider import FrankfurterProvider
 from app.market_data.providers.fred.provider import FredProvider
@@ -269,6 +270,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from app.paper_trading.refresh import refresh_paper_accounts
     from app.paper_trading.service import PaperTradingService
     from app.risk.service import RiskManagementService
+    from app.sec_edgar.updates import update_sec_filings
     from app.security.service import SecurityService
 
     app.state.security_service = SecurityService(settings=settings)
@@ -345,6 +347,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             lambda: update_fx_rates(
                 db_session_factory,
                 provider=frankfurter_provider,
+                settings=settings,
+                policy_service=data_access_policy_service,
+            ),
+        )
+    if settings.BINANCE_ENABLED and "BINANCE" in settings.ACCEPTED_PROVIDER_TERMS:
+        app.state.agent_bootstrap.add_job(
+            "update Binance candles",
+            60,
+            lambda: update_binance_candles(
+                db_session_factory,
+                provider=binance_provider,
+                settings=settings,
+                policy_service=data_access_policy_service,
+            ),
+        )
+    if settings.SEC_EDGAR_ENABLED:
+        app.state.agent_bootstrap.add_job(
+            "update SEC filings",
+            60 * 60,
+            lambda: update_sec_filings(
+                db_session_factory,
+                provider=sec_edgar_provider,
                 settings=settings,
                 policy_service=data_access_policy_service,
             ),

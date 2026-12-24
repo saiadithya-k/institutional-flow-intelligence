@@ -11,7 +11,8 @@ while true; do
     if [ -z "$(find "$DIR" -maxdepth 1 -name 'ifi_auto_*.dump' -mmin -1430)" ]; then
         name="ifi_auto_$(date -u +%Y-%m-%d_%H%M%S).dump"
         # A backup gets its real name only when it is complete and readable.
-        if pg_dump -Fc -f "$DIR/unfinished.tmp" && pg_restore --list "$DIR/unfinished.tmp" > /dev/null \
+        # Single trades are many and are deleted after a few days anyway, so only their results are saved.
+        if pg_dump -Fc --exclude-table-data='*trade_flow_observations' -f "$DIR/unfinished.tmp" && pg_restore --list "$DIR/unfinished.tmp" > /dev/null \
             && mv "$DIR/unfinished.tmp" "$DIR/$name"; then
             echo "Saved $name"
             ls -1 "$DIR"/ifi_auto_*.dump | sort -r | tail -n +"$((KEEP + 1))" | while read -r old; do

@@ -29,6 +29,21 @@ from app.market_data.timeseries.models import MarketCandle, MarketTrade
 logger = logging.getLogger(__name__)
 
 
+_CHANGES_UNTIL_CLOSE = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "base_volume",
+    "quote_volume",
+    "trade_count",
+    "taker_buy_base_volume",
+    "taker_buy_quote_volume",
+    "raw_metadata",
+    "ingestion_timestamp",
+)
+
+
 class BinanceIngestionService:
     """Coordinates historical candle/trade ingestion into TimescaleDB and Redis."""
 
@@ -174,18 +189,18 @@ class BinanceIngestionService:
                             )
 
                         if batch_rows:
-                            stmt = (
-                                pg_insert(MarketCandle)
-                                .values(batch_rows)
-                                .on_conflict_do_nothing(
-                                    index_elements=[
-                                        "instrument_id",
-                                        "timeframe",
-                                        "open_time",
-                                        "provider_code",
-                                        "feed",
-                                    ]
-                                )
+                            stmt = pg_insert(MarketCandle).values(batch_rows)
+                            stmt = stmt.on_conflict_do_update(
+                                index_elements=[
+                                    "instrument_id",
+                                    "timeframe",
+                                    "open_time",
+                                    "provider_code",
+                                    "feed",
+                                ],
+                                set_={c: stmt.excluded[c] for c in _CHANGES_UNTIL_CLOSE},
+                                # Finished candles never change. One saved before it closed does.
+                                where=MarketCandle.ingestion_timestamp <= MarketCandle.close_time,
                             )
                             res = await self.session.execute(stmt)
                             total_inserted += int(res.rowcount or 0)

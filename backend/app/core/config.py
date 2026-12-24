@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     ENABLE_PAPER_TRADING: bool = True
     ENABLE_LIVE_TRADING: bool = False
     AUTH_ENABLED: bool = True
+    # Set to false once your own accounts exist, so nobody else can create one.
+    ALLOW_REGISTRATION: bool = True
 
     # M3.8 Authentication, JWT & RBAC Security Configuration
     JWT_SECRET_KEY: SecretStr | None = None
@@ -55,6 +57,8 @@ class Settings(BaseSettings):
     ACCEPTED_PROVIDER_TERMS: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # Add the starter list of exchanges, stocks, coins and sectors at startup if it is missing.
     LOAD_STARTER_LIST: bool = True
+    # Live coins alone can add several GB of single trades a day. Older ones are deleted; results stay.
+    TRADE_KEEP_DAYS: int = Field(default=2, ge=1, le=3650)
 
     # Binance Spot public market-data configuration (disabled by default; no API keys required)
     BINANCE_ENABLED: bool = False
