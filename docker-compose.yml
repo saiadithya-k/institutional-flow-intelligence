@@ -59,11 +59,13 @@ services:
       ENABLE_PAPER_TRADING: ${ENABLE_PAPER_TRADING:-true}
       ENABLE_LIVE_TRADING: ${ENABLE_LIVE_TRADING:-false}
       ENABLE_BACKGROUND_WORKERS: ${ENABLE_BACKGROUND_WORKERS:-true}
-      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      # To use the app without logging in, set AUTH_ENABLED=false in .env (only on your own computer).
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
     ports:
       - "${APP_PORT:-8000}:8000"
     volumes:
       - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic:ro
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     depends_on:
       postgres:

@@ -34,6 +34,7 @@ from app.market_data.flow.service import TradeFlowClassificationService
 from app.market_data.flow_scoring.service import FlowStrengthScoringService
 from app.market_data.institutional.service import InstitutionalActivityService
 from app.market_data.leaderboards.service import LeaderboardRankingService
+from app.market_data.live.trade_feed import LiveTradeFeedService
 from app.market_data.orchestration.engine_stages import PipelineEngines
 from app.market_data.orchestration.service import IntelligencePipelineService
 from app.market_data.orchestration.state_store import restore_engines, save_state
@@ -41,6 +42,7 @@ from app.fundamental.evidence import EvidenceIntelligenceService
 from app.fundamental.llm import LocalAIGatewayService
 from app.fundamental.service import FundamentalDataService
 from app.monitoring.service import PipelineMonitoringService
+from app.market_data.reference.loader import load_starter_list
 from app.market_data.replay.service import HistoricalReplayService
 from app.market_data.scheduler.service import WindowSchedulerService
 from app.market_data.signals.schemas import FlowSignalRecord
@@ -78,6 +80,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if provider_registry.get(p.provider_code) is None:
                 provider_registry.register(p)
 
+    from app.entitlements.enums import AuthorizationStatus
     from app.entitlements.policy import DataAccessPolicyService
     from app.entitlements.registry import (
         ProviderEntitlementRegistry,
@@ -85,6 +88,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
 
     entitlement_registry = seed_default_entitlements(ProviderEntitlementRegistry())
+    for accepted in settings.ACCEPTED_PROVIDER_TERMS:
+        entitlement_registry.update_status(
+            accepted,
+            AuthorizationStatus.APPROVED,
+            actor="owner",
+            reason="Owner listed the provider in ACCEPTED_PROVIDER_TERMS.",
+        )
     data_access_policy_service = DataAccessPolicyService(entitlement_registry)
 
     ws_manager = BinanceWebSocketManager(
@@ -180,6 +190,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         signals=app.state.signal_service,
         allow_synthetic=allow_synthetic,
     )
+    if settings.LOAD_STARTER_LIST and settings.APP_ENV != "testing":
+        try:
+            async with db_session_factory() as list_session:
+                added = await load_starter_list(list_session)
+            if any(added.values()):
+                logger.info("Added the starter list: %s", added)
+        except Exception as exc:
+            logger.warning("The starter list was not loaded (is the database migrated?): %s", exc)
     try:
         restored = await restore_engines(db_session_factory, pipeline_engines)
         logger.info("Restored saved pipeline results: %s", restored)
@@ -305,10 +323,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.agent_bootstrap.surveillance_service = app.state.surveillance_service
     await app.state.agent_bootstrap.start()
 
+    app.state.live_trade_feeds = LiveTradeFeedService(
+        settings=settings,
+        policy_service=data_access_policy_service,
+        event_backbone=app.state.event_backbone_service,
+        session_factory=db_session_factory,
+        binance_ws=ws_manager,
+        alpaca_ws=alpaca_ws_manager,
+    )
+    # Without the worker nothing would read the trades, and the stream would only grow.
+    if settings.ENABLE_BACKGROUND_WORKERS and settings.APP_ENV != "testing":
+        await app.state.live_trade_feeds.start()
+
     try:
         yield
     finally:
         logger.info("Shutting down %s", settings.PROJECT_NAME)
+        await app.state.live_trade_feeds.stop()
         await ws_manager.stop()
         await td_ws_manager.stop()
         await alpaca_ws_manager.stop()

@@ -133,6 +133,17 @@ class PersonalPipelineStageRun(Base):
     )
 
 
+class PipelineStateHistory(Base):
+    """Earlier full results per key, so history views survive a restart (never PERSONAL_RESTRICTED)."""
+
+    __tablename__ = "pipeline_state_history"
+
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    state_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
 class PipelineStateSnapshot(Base):
     """Latest full result per key, loaded into the engines at startup (never PERSONAL_RESTRICTED)."""
 

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from redis.asyncio import Redis
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_framework.events import AgentEvent, EventType
@@ -38,6 +39,39 @@ from app.market_data.quality.quality_engine import MarketDataQualityEngine
 from app.market_data.quality.schemas import NormalizedQuoteObservation, QualityValidationResult
 
 logger = logging.getLogger(__name__)
+
+# PostgreSQL allows 32,767 values per statement and a trade row has 25.
+INSERT_CHUNK = 500
+
+
+async def insert_trades(session: AsyncSession, rows: list[dict[str, Any]]) -> int:
+    """Save shared trades together and commit. Returns how many the database could not accept."""
+    rejected = 0
+    for i in range(0, len(rows), INSERT_CHUNK):
+        chunk = rows[i : i + INSERT_CHUNK]
+        try:
+            await session.execute(_insert_trades(chunk))
+            await session.commit()
+        except (DataError, IntegrityError):
+            # One bad row must not lose the others, so save this group one at a time.
+            await session.rollback()
+            for row in chunk:
+                try:
+                    await session.execute(_insert_trades([row]))
+                    await session.commit()
+                except (DataError, IntegrityError) as exc:
+                    await session.rollback()
+                    rejected += 1
+                    logger.error("Trade %s could not be saved: %s", row["trade_fingerprint"], exc.orig)
+    return rejected
+
+
+def _insert_trades(rows: list[dict[str, Any]]) -> Any:
+    return (
+        pg_insert(TradeFlowObservation)
+        .values(rows)
+        .on_conflict_do_nothing(constraint="uq_trade_flow_provider_fingerprint")
+    )
 
 
 class TradeFlowEventPublisher:
@@ -129,6 +163,8 @@ class TradeFlowClassificationService:
         self.classifier = classifier or TradeFlowClassifier()
         self.session = session
         self.event_publisher = event_publisher
+        # When set, shared trades are added here for `insert_trades` instead of being saved one by one.
+        self.row_buffer: list[dict[str, Any]] | None = None
         self._recent_results: list[TradeFlowClassificationResult] = []
 
     def assess_quality(self, raw: RawTradeInput) -> QualityValidationResult:
@@ -251,9 +287,12 @@ class TradeFlowClassificationService:
                 "provenance_metadata": obs.provenance_metadata,
                 "created_at": datetime.now(timezone.utc),
             }
-            stmt = pg_insert(model_cls).values([row]).on_conflict_do_nothing(constraint=constraint_name)
-            await self.session.execute(stmt)
-            await self.session.commit()
+            if self.row_buffer is not None and not is_personal:
+                self.row_buffer.append(row)
+            else:
+                stmt = pg_insert(model_cls).values([row]).on_conflict_do_nothing(constraint=constraint_name)
+                await self.session.execute(stmt)
+                await self.session.commit()
 
         if publish_event and self.event_publisher is not None:
             await self.event_publisher.publish_classified_trade(

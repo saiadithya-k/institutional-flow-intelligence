@@ -11,6 +11,7 @@ from app.core.exceptions import IFIException
 from app.entitlements.enums import DataAccessScope, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService
 from app.market_data.aggregation.models import MarketSectorClassification
+from app.market_data.flow.models import TradeFlowObservation
 from app.market_data.instruments.models import Exchange, Instrument
 from app.market_data.personal.models import PersonalMarketQuote
 from app.market_data.scheduler.calendars import MarketCalendarResolver
@@ -21,7 +22,7 @@ from app.risk.enums import OrderSide
 MAX_PRICE_AGE = timedelta(minutes=15)
 # Provider clocks can run slightly ahead of ours.
 MAX_CLOCK_SKEW = timedelta(seconds=5)
-SPOT_ASSET_CLASSES = ("EQUITY", "CRYPTO")
+SPOT_ASSET_CLASSES = ("EQUITY", "ETF", "CRYPTO_SPOT", "CRYPTO")
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,13 @@ class PaperPriceService:
         sources = (
             (MarketQuote, quote_price, MarketQuote.source_timestamp, team, MarketQuote.validation_status == "VALIDATED"),
             (MarketTrade, MarketTrade.trade_price, MarketTrade.exchange_timestamp, team, MarketTrade.validation_status == "VALIDATED"),
+            (  # Live trades that passed the pipeline's quality check.
+                TradeFlowObservation,
+                TradeFlowObservation.trade_price,
+                TradeFlowObservation.source_timestamp,
+                team,
+                TradeFlowObservation.validation_status.in_(("ACCEPTED", "ACCEPTED_WITH_WARNINGS")),
+            ),
             (
                 MarketCandle,
                 MarketCandle.close,

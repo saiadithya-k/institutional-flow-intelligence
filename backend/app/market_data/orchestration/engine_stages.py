@@ -1,13 +1,15 @@
 """Real handlers for the 10 pipeline stages. Each one calls the existing service for that stage.
 
 Every trade is checked, classified, saved and added to its time windows. The later stages
-(detection to signals) run only when a window closes, which happens when the first trade of the
-next window arrives. So signals never come from a half-finished window.
+(detection to signals) run only when a window closes. That happens when the first trade of the next
+window arrives or, if the instrument goes quiet, on a timer shortly after the window ends. So signals
+never come from a half-finished window.
 """
 
 import copy
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+import hashlib
 from typing import Any, TypeVar
 
 from pydantic import ValidationError
@@ -45,17 +47,25 @@ from app.market_data.orchestration.stage_registry import (
     StageNotApplicable,
     StageRegistry,
 )
-from app.market_data.orchestration.state_store import PIPELINE_PROVENANCE_KEY, save_state
+from app.market_data.orchestration.state_store import PIPELINE_PROVENANCE_KEY, HeldResults, save_state
 from app.market_data.quality.enums import MarketSessionState, ValidationOutcome
 from app.market_data.quality.quality_engine import MarketDataQualityEngine
 from app.market_data.quality.schemas import NormalizedQuoteObservation
-from app.market_data.signals.schemas import SignalEvaluationInput
+from app.market_data.signals.schemas import FlowSignalRecord, SignalEvaluationInput
 from app.market_data.signals.service import InstitutionalFlowSignalService
 
 RUN_SESSION_KEY = "__run_session__"
+# `HeldResults` that collects what this run would save, and the function that saves its trades.
+RUN_HELD_KEY = "__run_held__"
+RUN_SAVE_TRADES_KEY = "__run_save_trades__"
+# Set only by `IntelligencePipelineService.close_quiet_windows`, never by an event.
+WINDOW_CLOSE_KEY = "__window_close__"
+INTERNAL_KEYS = (RUN_SESSION_KEY, RUN_HELD_KEY, RUN_SAVE_TRADES_KEY, WINDOW_CLOSE_KEY)
 SYNTHETIC_FLAG = "is_synthetic_test"
 
 HISTORY_WINDOWS = 60
+MAX_CLOSE_ATTEMPTS = 10
+CLOSE_RETRY_DELAY = timedelta(seconds=30)
 
 _ACCEPTED = (ValidationOutcome.ACCEPTED, ValidationOutcome.ACCEPTED_WITH_WARNINGS)
 _CLOSED_SESSIONS = (MarketSessionState.CLOSED, MarketSessionState.HOLIDAY)
@@ -68,6 +78,12 @@ _S = TypeVar("_S")
 @dataclass
 class _OpenWindow:
     window_start: datetime
+    window_end: datetime
+    exchange: str = ""
+    currency: str = ""
+    closed: bool = False  # Already analyzed by the timer. A later trade in it opens it again.
+    failed_closes: int = 0
+    retry_at: datetime | None = None
     quality_total: float = 0.0
     trade_count: int = 0
     session_valid: bool = True
@@ -83,6 +99,34 @@ class _ClosedWindow:
     aggregate: MarketFlowAggregateSchema
     quality_score: float  # 0-1 average over the window's trades
     session_valid: bool
+
+
+@dataclass
+class WindowClose:
+    """Windows of one instrument that ended without a newer trade to close them."""
+
+    provider_code: str
+    provider_instrument_key: str
+    instrument_id: int | None
+    market: str
+    exchange: str
+    currency: str
+    windows: list[_ClosedWindow]
+    data_classification: DataClassification
+
+    @property
+    def cutoff(self) -> datetime:
+        return max(w.aggregate.window_end for w in self.windows)
+
+    @property
+    def event_id(self) -> str:
+        # The trade count makes a window that got another trade a new event.
+        parts = f"{self.provider_code}|{self.provider_instrument_key}|" + ",".join(
+            f"{a.timeframe}@{a.window_start.isoformat()}#{a.total_trade_count}"
+            for a in (w.aggregate for w in self.windows)
+        )
+        digest = hashlib.sha256(parts.encode()).hexdigest()[:24]
+        return f"window-close:{digest}"
 
 
 @dataclass
@@ -134,30 +178,94 @@ class PipelineEngines:
         )
 
     def track_window(
-        self, agg: MarketFlowAggregateSchema, *, quality_score: float, session_valid: bool
+        self,
+        agg: MarketFlowAggregateSchema,
+        *,
+        quality_score: float,
+        session_valid: bool,
+        exchange: str = "",
+        currency: str = "",
     ) -> _ClosedWindow | None:
         """Record a trade in its window. Returns the previous window if this trade closed it."""
         key = (agg.provider_code, agg.provider_instrument_key, agg.timeframe)
         current = self.open_windows.get(key)
         closed: _ClosedWindow | None = None
         if current is None or agg.window_start > current.window_start:
-            if current is not None:
-                final = self.order_flow.aggregator.finalize_window(
-                    provider_code=agg.provider_code,
-                    instrument_key=agg.provider_instrument_key,
-                    timeframe=agg.timeframe,
-                    window_start=current.window_start,
-                )
-                if final is not None:
-                    closed = _ClosedWindow(
-                        aggregate=final,
-                        quality_score=current.quality_total / max(1, current.trade_count),
-                        session_valid=current.session_valid,
-                    )
-            current = _OpenWindow(window_start=agg.window_start)
+            if current is not None and not current.closed:
+                closed = self._finish(key, current)
+            current = _OpenWindow(window_start=agg.window_start, window_end=agg.window_end)
             self.open_windows[key] = current
+        if agg.window_start == current.window_start:
+            current.closed = False
+        current.exchange = exchange or current.exchange
+        current.currency = currency or current.currency
         current.add(quality_score, session_valid)
         return closed
+
+    def _finish(self, key: _WindowKey, window: _OpenWindow) -> _ClosedWindow | None:
+        provider, instrument, timeframe = key
+        final = self.order_flow.aggregator.finalize_window(
+            provider_code=provider,
+            instrument_key=instrument,
+            timeframe=timeframe,
+            window_start=window.window_start,
+        )
+        if final is None:
+            return None
+        return _ClosedWindow(
+            aggregate=final,
+            quality_score=window.quality_total / max(1, window.trade_count),
+            session_valid=window.session_valid,
+        )
+
+    def take_quiet_windows(self, before: datetime) -> list[WindowClose]:
+        """Close every window that ended by `before`, grouped by instrument, shortest window first."""
+        found: dict[tuple[str, str], WindowClose] = {}
+        for key, window in self.open_windows.items():
+            if window.closed or window.window_end > before:
+                continue
+            if window.retry_at is not None and window.retry_at > before:
+                continue
+            window.closed = True
+            done = self._finish(key, window)
+            if done is None:
+                continue
+            agg = done.aggregate
+            group = found.setdefault(
+                key[:2],
+                WindowClose(
+                    provider_code=agg.provider_code,
+                    provider_instrument_key=agg.provider_instrument_key,
+                    instrument_id=agg.instrument_id,
+                    market=agg.market,
+                    exchange=window.exchange,
+                    currency=window.currency,
+                    windows=[],
+                    data_classification=agg.data_classification,
+                ),
+            )
+            group.windows.append(done)
+        for group in found.values():
+            group.windows.sort(key=lambda w: SUPPORTED_TIMEFRAMES.index(w.aggregate.timeframe))
+        return sorted(found.values(), key=lambda c: c.cutoff)
+
+    def retry_close(self, close: WindowClose, *, before: datetime) -> None:
+        """Let a failed close run again later, a limited number of times."""
+        for item in close.windows:
+            agg = item.aggregate
+            window = self.open_windows.get((agg.provider_code, agg.provider_instrument_key, agg.timeframe))
+            if window is None or window.window_start != agg.window_start:
+                continue
+            window.failed_closes += 1
+            window.closed = window.failed_closes >= MAX_CLOSE_ATTEMPTS
+            window.retry_at = before + CLOSE_RETRY_DELAY * window.failed_closes
+
+    def mark_analyzed(self, key: _WindowKey, window_start: datetime) -> None:
+        """Tell a restored engine that a window was already analyzed before the restart."""
+        window = self.open_windows.get(key)
+        if window is not None and window.window_start == window_start:
+            window.closed = True
+            self._finish(key, window)
 
     def restore_trade(
         self,
@@ -166,12 +274,19 @@ class PipelineEngines:
         market: str,
         quality_score: float,
         session_valid: bool,
+        currency: str = "",
     ) -> None:
         """Put a saved trade back into its windows without re-running the later stages."""
         for tf in SUPPORTED_TIMEFRAMES:
             agg = self.order_flow.aggregator.ingest_trade(trade, timeframe=tf, market=market)
             if agg is not None:
-                self.track_window(agg, quality_score=quality_score, session_valid=session_valid)
+                self.track_window(
+                    agg,
+                    quality_score=quality_score,
+                    session_valid=session_valid,
+                    exchange=trade.exchange,
+                    currency=currency,
+                )
         self.trade_flow.remember(trade)
         self.quality.sequence_tracker.evaluate(
             provider_code=trade.provider_code,
@@ -196,6 +311,11 @@ def _bind(service: _S, bag: dict[str, Any]) -> tuple[_S, bool]:
 
 async def _save(bag: dict[str, Any], items: list[Any]) -> None:
     session: AsyncSession | None = bag.get(RUN_SESSION_KEY)
+    held: HeldResults | None = bag.get(RUN_HELD_KEY)
+    if held is not None:
+        held.add_state(i for i in items if not isinstance(i, FlowSignalRecord))
+        # A user can acknowledge a signal at any time, so an older held copy must not overwrite it.
+        items = [i for i in items if isinstance(i, FlowSignalRecord)]
     if session is not None:
         await save_state(session, items)
 
@@ -235,6 +355,8 @@ class _EngineStages:
 
     async def ingestion(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
         """Parse the event. Provider, scope and classification come from the context, not the payload."""
+        if bag.get(WINDOW_CLOSE_KEY) is not None:
+            return {"kind": "window_close"}
         if bag.get(SYNTHETIC_FLAG) and not self.e.allow_synthetic:
             raise PermanentStageError("Test trades are not accepted by this pipeline.")
 
@@ -330,6 +452,8 @@ class _EngineStages:
             # includes the quality check: it would report the same shared trade as a duplicate.
             raise StageNotApplicable("Personal trade flow is not run through the shared engines.")
         event = bag[PipelineStageName.INGESTION_EVENT.value]
+        if event["kind"] == "window_close":
+            return {"result": None}  # Its trades were checked when they arrived.
         if event["kind"] == "other":
             raise StageNotApplicable("Event carries no trade or quote to check.")
         if event["kind"] == "quote":
@@ -342,6 +466,9 @@ class _EngineStages:
         return {"result": result}
 
     async def classification(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
+        close: WindowClose | None = bag.get(WINDOW_CLOSE_KEY)
+        if close is not None:
+            return {"trade": None, "currency": close.currency}
         quality = bag[PipelineStageName.DATA_QUALITY.value]["result"]
         if quality.outcome not in _ACCEPTED:
             reasons = ", ".join(r.value for r in quality.reason_codes)
@@ -357,11 +484,14 @@ class _EngineStages:
                         "market": ctx.market.strip().upper(),
                         "quality_score": quality.quality_score / 100.0,
                         "session_valid": session_valid,
+                        "currency": raw.currency.strip().upper(),
                     },
                 }
             }
         )
         svc, persist = _bind(self.e.trade_flow, bag)
+        if persist and bag.get(RUN_HELD_KEY) is not None:
+            svc.row_buffer = bag[RUN_HELD_KEY].trades
         trade = await svc.process_trade(
             raw,
             requested_scope=ctx.access_scope,
@@ -379,6 +509,9 @@ class _EngineStages:
         }
 
     async def order_flow(self, ctx: PipelineExecutionContext, bag: dict[str, Any]) -> dict[str, Any]:
+        close: WindowClose | None = bag.get(WINDOW_CLOSE_KEY)
+        if close is not None:
+            return {"closed": close.windows, "cutoff": close.cutoff}
         classified = bag[PipelineStageName.TRADE_CLASSIFICATION.value]
         svc, _ = _bind(self.e.order_flow, bag)
         closed: list[_ClosedWindow] = []
@@ -401,6 +534,8 @@ class _EngineStages:
                 agg,
                 quality_score=classified["quality_score"],
                 session_valid=classified["session_valid"],
+                exchange=ctx.exchange,
+                currency=classified["currency"],
             )
             if done is not None:
                 closed.append(done)
@@ -410,6 +545,8 @@ class _EngineStages:
         flow = bag[PipelineStageName.ORDER_FLOW_ANALYTICS.value]
         if not flow["closed"]:
             raise StageNotApplicable("No time window closed on this trade.")
+        if bag.get(RUN_SAVE_TRADES_KEY) is not None:
+            await bag[RUN_SAVE_TRADES_KEY]()  # A window is never saved before its trades.
         # Saved here, not in the previous stage: that stage counts the trade, so it cannot be retried.
         order_flow, persist = _bind(self.e.order_flow, bag)
         if persist:
@@ -581,6 +718,7 @@ class _EngineStages:
         aggregates = bag[PipelineStageName.SECTOR_MARKET_AGGREGATION.value]["by_timeframe"]
         registry = self.e.aggregation.engine.classification_registry
         svc, persist = _bind(self.e.leaderboard, bag)
+        held: HeldResults | None = bag.get(RUN_HELD_KEY)
         snapshots: list[Any] = []
         for score in bag[PipelineStageName.FLOW_STRENGTH_SCORING.value]["scores"]:
             common = {
@@ -592,7 +730,7 @@ class _EngineStages:
                 "data_classification": score.data_classification,
                 "entitlement_reference": score.entitlement_reference,
                 "requested_scope": ctx.access_scope,
-                "persist": persist,
+                "persist": persist and held is None,
                 "publish_event": False,
             }
             companies = []
@@ -623,6 +761,9 @@ class _EngineStages:
                     snapshots.append(
                         await svc.generate_sector_leaderboard(category=category, candidates=sectors, **common)
                     )
+        if held is not None:
+            for snapshot in snapshots:
+                held.add_leaderboard(snapshot)
         await _save(bag, snapshots)
         return {"snapshots": snapshots}
 

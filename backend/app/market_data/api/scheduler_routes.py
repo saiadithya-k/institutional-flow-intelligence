@@ -42,6 +42,12 @@ async def list_workers(
     return {"items": [w.model_dump(mode="json") for w in items], "total": len(items)}
 
 
+@router.get("/live-feeds", summary="Show whether each live trade feed is on, blocked or off")
+async def list_live_feeds(request: Request) -> dict[str, Any]:
+    svc = getattr(request.app.state, "live_trade_feeds", None)
+    return {"items": svc.status() if svc else []}
+
+
 @router.get("/windows", summary="List processing windows with filters and pagination")
 async def list_windows(
     request: Request,

@@ -1,0 +1,75 @@
+exchange,symbol,name,asset_class,sector
+NASDAQ,AAPL,Apple Inc.,EQUITY,Information Technology
+NASDAQ,MSFT,Microsoft Corporation,EQUITY,Information Technology
+NASDAQ,NVDA,NVIDIA Corporation,EQUITY,Information Technology
+NASDAQ,AVGO,Broadcom Inc.,EQUITY,Information Technology
+NASDAQ,AMD,Advanced Micro Devices Inc.,EQUITY,Information Technology
+NASDAQ,INTC,Intel Corporation,EQUITY,Information Technology
+NASDAQ,CSCO,Cisco Systems Inc.,EQUITY,Information Technology
+NASDAQ,ADBE,Adobe Inc.,EQUITY,Information Technology
+NYSE,CRM,Salesforce Inc.,EQUITY,Information Technology
+NYSE,IBM,International Business Machines Corporation,EQUITY,Information Technology
+NASDAQ,GOOGL,Alphabet Inc. Class A,EQUITY,Communication Services
+NASDAQ,META,Meta Platforms Inc.,EQUITY,Communication Services
+NASDAQ,NFLX,Netflix Inc.,EQUITY,Communication Services
+NYSE,DIS,The Walt Disney Company,EQUITY,Communication Services
+NASDAQ,AMZN,Amazon.com Inc.,EQUITY,Consumer Discretionary
+NASDAQ,TSLA,Tesla Inc.,EQUITY,Consumer Discretionary
+NYSE,HD,The Home Depot Inc.,EQUITY,Consumer Discretionary
+NYSE,MCD,McDonald's Corporation,EQUITY,Consumer Discretionary
+NYSE,NKE,NIKE Inc.,EQUITY,Consumer Discretionary
+NASDAQ,COST,Costco Wholesale Corporation,EQUITY,Consumer Staples
+NYSE,PG,The Procter & Gamble Company,EQUITY,Consumer Staples
+NYSE,KO,The Coca-Cola Company,EQUITY,Consumer Staples
+NYSE,JPM,JPMorgan Chase & Co.,EQUITY,Financials
+NYSE,BAC,Bank of America Corporation,EQUITY,Financials
+NYSE,GS,The Goldman Sachs Group Inc.,EQUITY,Financials
+NYSE,V,Visa Inc.,EQUITY,Financials
+NYSE,MA,Mastercard Incorporated,EQUITY,Financials
+NYSE,JNJ,Johnson & Johnson,EQUITY,Health Care
+NYSE,LLY,Eli Lilly and Company,EQUITY,Health Care
+NYSE,PFE,Pfizer Inc.,EQUITY,Health Care
+NYSE,UNH,UnitedHealth Group Incorporated,EQUITY,Health Care
+NYSE,XOM,Exxon Mobil Corporation,EQUITY,Energy
+NYSE,CVX,Chevron Corporation,EQUITY,Energy
+NYSE,BA,The Boeing Company,EQUITY,Industrials
+NYSE,CAT,Caterpillar Inc.,EQUITY,Industrials
+NYSE,GE,GE Aerospace,EQUITY,Industrials
+NYSE,NEE,NextEra Energy Inc.,EQUITY,Utilities
+NASDAQ,QQQ,Invesco QQQ Trust,ETF,
+NYSE,SPY,SPDR S&P 500 ETF Trust,ETF,
+NSE,RELIANCE,Reliance Industries Limited,EQUITY,Energy
+NSE,ONGC,Oil and Natural Gas Corporation Limited,EQUITY,Energy
+NSE,COALINDIA,Coal India Limited,EQUITY,Energy
+NSE,TCS,Tata Consultancy Services Limited,EQUITY,Information Technology
+NSE,INFY,Infosys Limited,EQUITY,Information Technology
+NSE,HCLTECH,HCL Technologies Limited,EQUITY,Information Technology
+NSE,WIPRO,Wipro Limited,EQUITY,Information Technology
+NSE,TECHM,Tech Mahindra Limited,EQUITY,Information Technology
+NSE,HDFCBANK,HDFC Bank Limited,EQUITY,Financials
+NSE,ICICIBANK,ICICI Bank Limited,EQUITY,Financials
+NSE,SBIN,State Bank of India,EQUITY,Financials
+NSE,KOTAKBANK,Kotak Mahindra Bank Limited,EQUITY,Financials
+NSE,AXISBANK,Axis Bank Limited,EQUITY,Financials
+NSE,BAJFINANCE,Bajaj Finance Limited,EQUITY,Financials
+NSE,HINDUNILVR,Hindustan Unilever Limited,EQUITY,Consumer Staples
+NSE,ITC,ITC Limited,EQUITY,Consumer Staples
+NSE,NESTLEIND,Nestle India Limited,EQUITY,Consumer Staples
+NSE,MARUTI,Maruti Suzuki India Limited,EQUITY,Consumer Discretionary
+NSE,TITAN,Titan Company Limited,EQUITY,Consumer Discretionary
+NSE,BHARTIARTL,Bharti Airtel Limited,EQUITY,Communication Services
+NSE,SUNPHARMA,Sun Pharmaceutical Industries Limited,EQUITY,Health Care
+NSE,DRREDDY,Dr. Reddy's Laboratories Limited,EQUITY,Health Care
+NSE,CIPLA,Cipla Limited,EQUITY,Health Care
+NSE,LT,Larsen & Toubro Limited,EQUITY,Industrials
+NSE,TATASTEEL,Tata Steel Limited,EQUITY,Materials
+NSE,JSWSTEEL,JSW Steel Limited,EQUITY,Materials
+NSE,HINDALCO,Hindalco Industries Limited,EQUITY,Materials
+NSE,ULTRACEMCO,UltraTech Cement Limited,EQUITY,Materials
+NSE,NTPC,NTPC Limited,EQUITY,Utilities
+NSE,POWERGRID,Power Grid Corporation of India Limited,EQUITY,Utilities
+BINANCE,BTCUSDT,Bitcoin,CRYPTO_SPOT,Store of Value
+BINANCE,ETHUSDT,Ethereum,CRYPTO_SPOT,Smart Contract Platforms
+BINANCE,BNBUSDT,BNB,CRYPTO_SPOT,Smart Contract Platforms
+BINANCE,SOLUSDT,Solana,CRYPTO_SPOT,Smart Contract Platforms
+BINANCE,XRPUSDT,XRP,CRYPTO_SPOT,Payments

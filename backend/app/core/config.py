@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     DISCOVERY_DEFAULT_PAGE_SIZE: int = Field(default=100, ge=1, le=5000)
     DISCOVERY_MAX_BATCH_SIZE: int = Field(default=5000, ge=1, le=50000)
     DISABLED_PROVIDERS: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Providers whose terms the owner has read and accepted for this use: BINANCE, ALPACA.
+    # Leave it empty until then. A provider that is not listed stays blocked.
+    ACCEPTED_PROVIDER_TERMS: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Add the starter list of exchanges, stocks, coins and sectors at startup if it is missing.
+    LOAD_STARTER_LIST: bool = True
 
     # Binance Spot public market-data configuration (disabled by default; no API keys required)
     BINANCE_ENABLED: bool = False
@@ -215,6 +220,17 @@ class Settings(BaseSettings):
         if isinstance(value, list):
             return [str(p).strip().lower() for p in value if str(p).strip()]
         raise ValueError("DISABLED_PROVIDERS must be a comma-separated string or list.")
+
+    @field_validator("ACCEPTED_PROVIDER_TERMS", mode="before")
+    @classmethod
+    def parse_accepted_terms(cls, value: Any) -> list[str]:
+        """Parse ACCEPTED_PROVIDER_TERMS and reject names it does not apply to."""
+        items = value.split(",") if isinstance(value, str) else list(value or [])
+        codes = [str(p).strip().upper() for p in items if str(p).strip()]
+        unknown = sorted(set(codes) - {"BINANCE", "ALPACA"})
+        if unknown:
+            raise ValueError(f"ACCEPTED_PROVIDER_TERMS supports only BINANCE and ALPACA, not {unknown}.")
+        return codes
 
     @field_validator("BINANCE_INITIAL_SYMBOLS", mode="before")
     @classmethod

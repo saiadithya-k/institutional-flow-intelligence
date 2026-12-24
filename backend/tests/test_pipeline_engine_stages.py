@@ -250,7 +250,7 @@ async def db():
         "market_market_aggregations, market_aggregation_history, market_flow_leaderboard_snapshots, "
         "market_flow_leaderboard_entries, market_flow_leaderboard_history, market_flow_signals, "
         "market_flow_signal_history, market_flow_alert_delivery_log, market_pipeline_runs, "
-        "market_pipeline_stage_runs, pipeline_state_snapshots"
+        "market_pipeline_stage_runs, pipeline_state_snapshots, pipeline_state_history"
     )
     # Safe: `needs_test_db` only allows a database whose name ends in _test.
     async with engine.begin() as conn:
