@@ -1,6 +1,7 @@
 """Reliability primitives: backoff, circuit breakers, DLQ, idempotency, replay, errors, and recovery."""
 
 from abc import ABC, abstractmethod
+from collections import deque
 from datetime import datetime, timezone
 from enum import Enum
 import random
@@ -199,7 +200,7 @@ class InMemoryErrorRegistry(ErrorRegistry):
     """In-memory ErrorRegistry implementation for Milestone 1 foundation & tests."""
 
     def __init__(self) -> None:
-        self._errors: list[ErrorRecord] = []
+        self._errors: deque[ErrorRecord] = deque(maxlen=1_000)
 
     async def register_error(self, error: ErrorRecord) -> None:
         self._errors.append(error)

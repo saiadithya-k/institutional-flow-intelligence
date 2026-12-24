@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_framework.events import AgentEvent, EventType
+from app.core.bounded import RecentKeys
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import DataAccessPolicyService, enforce_shared_pipeline_access
 from app.events_backbone.processor import PermanentDeliveryError
@@ -59,7 +60,7 @@ class WindowSchedulerService:
         self.session = session
         self.redis = redis_client
         self._workers: dict[str, SupervisedStreamWorker] = {}
-        self._published_keys: set[str] = set()
+        self._published_keys = RecentKeys()
         self._total_latency_ms: float = 0.0
         self._processed_events: int = 0
 

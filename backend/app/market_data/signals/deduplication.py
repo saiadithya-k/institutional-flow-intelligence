@@ -1,5 +1,6 @@
 """Deterministic signal fingerprinting, duplicate detection, and cooldown control."""
 
+from collections import deque
 from datetime import datetime, timezone
 
 from app.market_data.signals.enums import (
@@ -27,7 +28,7 @@ class AlertDeduplicationAndCooldown:
 
     def __init__(self) -> None:
         self._last_notified_at: dict[str, datetime] = {}
-        self.delivery_log: list[AlertDeliveryRecord] = []
+        self.delivery_log: deque[AlertDeliveryRecord] = deque(maxlen=1_000)
 
     def evaluate_notification(
         self,

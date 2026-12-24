@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_framework.events import AgentEvent, EventType
+from app.core.bounded import RecentKeys
 from app.entitlements.enums import DataAccessScope, DataClassification, DataPurpose
 from app.entitlements.policy import (
     DataAccessDeniedError,
@@ -95,7 +96,7 @@ class HistoricalReplayService:
         self._comparisons: dict[UUID, ReplayComparisonReport] = {}
         self._audits: dict[UUID, list[ReplayAuditRecord]] = {}
         self._processed_keys: set[tuple[UUID, str]] = set()
-        self._published_keys: set[str] = set()
+        self._published_keys = RecentKeys()
 
     def register_historical_events(self, events: list[ReplayEventRecord]) -> None:
         """Seed or append persisted historical source events for replay."""
