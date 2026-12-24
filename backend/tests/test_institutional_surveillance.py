@@ -66,8 +66,8 @@ from app.surveillance.schemas import (
 )
 from app.surveillance.service import InstitutionalSurveillanceService
 
-TEST_PG_URL = os.getenv("DATABASE_URL", "postgresql+asyncpg://ifi:ifi_password@localhost:5433/ifi_db")
-TEST_REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+TEST_PG_URL = os.environ["IFI_TEST_DATABASE_URL"]  # Set by conftest to a separate test database.
+TEST_REDIS_URL = os.environ["IFI_TEST_REDIS_URL"]
 
 
 def _make_allowed_policy_service(
