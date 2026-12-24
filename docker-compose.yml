@@ -1,0 +1,95 @@
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: ifi_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ifi_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ifi_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ifi_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ifi_user} -d ${POSTGRES_DB:-ifi_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - ifi_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: ifi_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - ifi_network
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: ifi_backend
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_HOST: ${APP_HOST:-0.0.0.0}
+      APP_PORT: ${APP_PORT:-8000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+asyncpg://ifi_user:ifi_dev_password@postgres:5432/ifi_db}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      ENABLE_PAPER_TRADING: ${ENABLE_PAPER_TRADING:-true}
+      ENABLE_LIVE_TRADING: ${ENABLE_LIVE_TRADING:-false}
+      ENABLE_BACKGROUND_WORKERS: ${ENABLE_BACKGROUND_WORKERS:-true}
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./backend/app:/app/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - ifi_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  ifi_network:
+    driver: bridge
+

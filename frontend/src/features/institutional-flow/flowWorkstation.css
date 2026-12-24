@@ -1,0 +1,329 @@
+/* ==========================================================================
+   STOCK PRO — IFI Institutional Flow Workstation Surface & Motion System
+   Shaped gradient borders, multi-stop atmospheric blends & smooth motion.
+   ========================================================================== */
+
+@keyframes flowAmbientDrift {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.06) translate3d(8px, -6px, 0);
+  }
+}
+
+@keyframes flowShimmerSweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes flowOriginPulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes flowGradientShift {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+/* Primary Shaped Panel — muted obsidian-bronze border fade (no stark white rim) */
+.flow-shaped-panel {
+  position: relative;
+  border-radius: 20px;
+  background:
+    radial-gradient(125% 95% at 8% 0%, rgba(224, 123, 66, 0.05) 0%, transparent 45%),
+    linear-gradient(165deg, rgba(24, 21, 18, 0.96) 0%, rgba(15, 13, 12, 0.98) 65%, rgba(11, 10, 9, 0.99) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 214, 175, 0.04),
+    0 20px 44px -26px rgba(0, 0, 0, 0.92);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 280ms ease;
+}
+
+.flow-shaped-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(224, 123, 66, 0.24) 0%,
+    rgba(130, 108, 88, 0.1) 35%,
+    rgba(60, 50, 42, 0.06) 72%,
+    rgba(45, 212, 191, 0.1) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Hero Visualization Frame — asymmetric dual-aura canvas with beveled glass rim */
+.flow-hero-shell {
+  position: relative;
+  border-radius: 22px;
+  background:
+    radial-gradient(60% 55% at 15% 15%, rgba(62, 224, 143, 0.065) 0%, transparent 65%),
+    radial-gradient(65% 60% at 85% 88%, rgba(224, 123, 66, 0.07) 0%, transparent 65%),
+    linear-gradient(175deg, rgba(22, 19, 17, 0.97) 0%, rgba(12, 11, 10, 0.99) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
+    0 26px 60px -28px rgba(0, 0, 0, 0.95);
+}
+
+.flow-hero-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    140deg,
+    rgba(241, 155, 101, 0.38) 0%,
+    rgba(62, 224, 143, 0.22) 35%,
+    rgba(255, 255, 255, 0.04) 70%,
+    rgba(242, 107, 107, 0.25) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* KPI Surface Tiles — shaped bevel + radial glow transition */
+.flow-kpi-card {
+  position: relative;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(26, 23, 21, 0.94) 0%, rgba(14, 13, 12, 0.98) 100%);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
+}
+
+.flow-kpi-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 65%, rgba(224, 123, 66, 0.16) 100%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+
+.flow-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -16px rgba(0, 0, 0, 0.85);
+}
+
+.flow-kpi-buy {
+  position: relative;
+  border-radius: 16px;
+  background:
+    radial-gradient(110% 100% at 15% 0%, rgba(16, 185, 129, 0.22) 0%, rgba(45, 212, 191, 0.06) 45%, rgba(15, 14, 13, 0.98) 85%);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
+}
+
+.flow-kpi-buy::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, rgba(62, 224, 143, 0.45) 0%, rgba(45, 212, 191, 0.16) 48%, rgba(255, 255, 255, 0.03) 100%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.flow-kpi-buy:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px -14px rgba(16, 185, 129, 0.28);
+}
+
+.flow-kpi-sell {
+  position: relative;
+  border-radius: 16px;
+  background:
+    radial-gradient(110% 100% at 15% 0%, rgba(244, 63, 94, 0.22) 0%, rgba(224, 123, 66, 0.07) 45%, rgba(15, 14, 13, 0.98) 85%);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
+}
+
+.flow-kpi-sell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, rgba(242, 107, 107, 0.45) 0%, rgba(224, 123, 66, 0.18) 48%, rgba(255, 255, 255, 0.03) 100%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.flow-kpi-sell:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px -14px rgba(244, 63, 94, 0.28);
+}
+
+/* 20+20 Interactive Stock Block Cards — smooth corner color transition & hover lift */
+.flow-stock-card {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms ease, background 240ms ease;
+}
+
+.flow-stock-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  transition: opacity 240ms ease;
+}
+
+.flow-stock-card-buy {
+  background:
+    radial-gradient(130% 100% at 0% 0%, rgba(16, 185, 129, 0.14) 0%, rgba(45, 212, 191, 0.04) 42%, rgba(18, 17, 15, 0.96) 80%);
+}
+
+.flow-stock-card-buy::before {
+  background: linear-gradient(135deg, rgba(62, 224, 143, 0.24) 0%, rgba(45, 212, 191, 0.08) 45%, rgba(25, 32, 28, 0.15) 100%);
+}
+
+.flow-stock-card-buy:hover,
+.flow-stock-card-buy[data-hovered="true"] {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 26px -14px rgba(16, 185, 129, 0.42);
+}
+
+.flow-stock-card-buy[data-hovered="true"]::before {
+  background: linear-gradient(135deg, rgba(62, 224, 143, 0.65) 0%, rgba(45, 212, 191, 0.28) 55%, rgba(62, 224, 143, 0.12) 100%);
+}
+
+.flow-stock-card-buy[data-selected="true"] {
+  background:
+    radial-gradient(140% 110% at 0% 0%, rgba(16, 185, 129, 0.28) 0%, rgba(45, 212, 191, 0.08) 50%, rgba(20, 21, 18, 0.98) 90%);
+  box-shadow: 0 14px 32px -12px rgba(62, 224, 143, 0.38);
+}
+
+.flow-stock-card-sell {
+  background:
+    radial-gradient(130% 100% at 0% 0%, rgba(244, 63, 94, 0.14) 0%, rgba(224, 123, 66, 0.05) 42%, rgba(18, 16, 15, 0.96) 80%);
+}
+
+.flow-stock-card-sell::before {
+  background: linear-gradient(135deg, rgba(242, 107, 107, 0.24) 0%, rgba(224, 123, 66, 0.1) 45%, rgba(32, 22, 20, 0.15) 100%);
+}
+
+.flow-stock-card-sell:hover,
+.flow-stock-card-sell[data-hovered="true"] {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 26px -14px rgba(244, 63, 94, 0.42);
+}
+
+.flow-stock-card-sell[data-hovered="true"]::before {
+  background: linear-gradient(135deg, rgba(242, 107, 107, 0.65) 0%, rgba(224, 123, 66, 0.32) 55%, rgba(242, 107, 107, 0.12) 100%);
+}
+
+.flow-stock-card-sell[data-selected="true"] {
+  background:
+    radial-gradient(140% 110% at 0% 0%, rgba(244, 63, 94, 0.28) 0%, rgba(224, 123, 66, 0.09) 50%, rgba(22, 17, 16, 0.98) 90%);
+  box-shadow: 0 14px 32px -12px rgba(242, 107, 107, 0.38);
+}
+
+/* Pill Control Dock */
+.flow-pill-dock {
+  background: rgba(13, 12, 11, 0.9);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(130, 108, 88, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 214, 175, 0.04);
+  border-radius: 9999px;
+}
+
+/* Shimmer Progress Sheen */
+.flow-shimmer-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.flow-shimmer-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: flowShimmerSweep 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Ambient Hero Canvas Aura */
+.flow-ambient-aura {
+  animation: flowAmbientDrift 9s ease-in-out infinite;
+}
+
+.flow-origin-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: flowOriginPulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.flow-cta-glow {
+  background: linear-gradient(120deg, #e07b42, #f19b65, #d96b30);
+  background-size: 200% 200%;
+  animation: flowGradientShift 5s ease infinite;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 214, 0.45),
+    0 12px 30px -10px rgba(224, 123, 66, 0.55);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 220ms ease;
+}
+
+.flow-cta-glow:hover {
+  transform: translateY(-1.5px);
+  filter: brightness(1.08);
+}
+
+/* Strict Reduce Motion Compliance */
+@media (prefers-reduced-motion: reduce) {
+  .flow-ambient-aura,
+  .flow-origin-pulse,
+  .flow-shimmer-track::after,
+  .flow-cta-glow {
+    animation: none !important;
+  }
+}
+
+.reduce-motion .flow-ambient-aura,
+.reduce-motion .flow-origin-pulse,
+.reduce-motion .flow-shimmer-track::after,
+.reduce-motion .flow-cta-glow {
+  animation: none !important;
+}

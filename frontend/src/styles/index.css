@@ -1,0 +1,423 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Backgrounds & Surfaces */
+  --ifi-bg-outer: #050504;
+  --ifi-bg-workspace: #0b0a09;
+  --ifi-bg-graphite: #100f0e;
+  --ifi-bg-surface: #141210;
+  --ifi-bg-elevated: #1b1815;
+
+  /* Borders (muted dark obsidian-bronze — zero harsh white edges) */
+  --ifi-border-subtle: rgba(168, 138, 110, 0.12);
+  --ifi-border-strong: rgba(208, 165, 126, 0.22);
+  --ifi-border-copper: rgba(224, 123, 66, 0.28);
+
+  /* Typography */
+  --ifi-text-primary: #f5f2ef;
+  --ifi-text-secondary: #b5ada5;
+  --ifi-text-muted: #7d766f;
+
+  /* Accents & Semantics */
+  --ifi-accent-copper: #e07b42;
+  --ifi-accent-amber: #f59e0b;
+  --ifi-accent-cyan: #2dd4bf;
+  --ifi-status-positive: #3ee08f;
+  --ifi-status-negative: #f26b6b;
+  --ifi-status-warning: #fbbf24;
+  --ifi-status-neutral: #857e76;
+
+  /* Radii & Shadows */
+  --ifi-radius-panel: 18px;
+  --ifi-radius-control: 10px;
+  --ifi-shadow-panel: inset 0 1px 0 rgba(255, 214, 175, 0.03), 0 12px 32px -18px rgba(0, 0, 0, 0.82);
+
+  /* Motion Durations */
+  --ifi-dur-fast: 140ms;
+  --ifi-dur-normal: 220ms;
+  --ifi-dur-slow: 340ms;
+
+  /* Z-index Layers */
+  --ifi-z-sticky: 20;
+  --ifi-z-popover: 30;
+  --ifi-z-drawer: 40;
+  --ifi-z-modal: 50;
+  --ifi-z-toast: 60;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    background-color: var(--ifi-bg-workspace);
+    color: var(--ifi-text-primary);
+    font-family: "Plus Jakarta Sans", Inter, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Restrained dark terminal scrollbars */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #0d0c0a inset !important;
+  -webkit-text-fill-color: #f5f2ef !important;
+  caret-color: #f5f2ef;
+}
+
+/* Primary structured terminal panel */
+.terminal-panel {
+  background: radial-gradient(120% 100% at 50% 0%, rgba(30, 26, 23, 0.92) 0%, rgba(16, 14, 12, 0.98) 72%);
+  border: 1px solid var(--ifi-border-subtle);
+  border-radius: var(--ifi-radius-panel);
+  box-shadow: var(--ifi-shadow-panel);
+  animation: panelEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), border-color 220ms ease, box-shadow 260ms ease;
+}
+
+.terminal-panel:not([role="dialog"] .terminal-panel):hover {
+  border-color: rgba(224, 123, 66, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 214, 175, 0.05), 0 18px 38px -20px rgba(0, 0, 0, 0.88);
+}
+
+.terminal-panel tbody tr {
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.terminal-surface-elevated {
+  background: linear-gradient(180deg, rgba(28, 24, 21, 0.96) 0%, rgba(18, 16, 14, 0.98) 100%);
+  border: 1px solid var(--ifi-border-subtle);
+  border-radius: 14px;
+  animation: panelEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 240ms ease;
+}
+
+.terminal-surface-elevated:hover {
+  transform: translateY(-2px);
+  border-color: rgba(224, 123, 66, 0.28);
+  box-shadow: 0 14px 28px -18px rgba(0, 0, 0, 0.85), 0 0 24px -14px rgba(224, 123, 66, 0.25);
+}
+
+/* Hero area-chart canvas with delicate bronze spotlight */
+.terminal-hero-chart {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(65% 75% at 18% 22%, rgba(224, 123, 66, 0.13) 0%, rgba(224, 123, 66, 0.03) 45%, transparent 72%),
+    linear-gradient(180deg, rgba(22, 19, 17, 0.97) 0%, rgba(14, 12, 11, 0.99) 100%);
+  border: 1px solid var(--ifi-border-subtle);
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 214, 175, 0.04);
+  animation: panelEnter 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: border-color 240ms ease, box-shadow 260ms ease;
+}
+
+.terminal-hero-chart::after {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background: radial-gradient(circle at 30% 30%, rgba(224, 123, 66, 0.06), transparent 55%);
+  animation: heroAuraDrift 9s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Warm bronze-copper spotlight card (featured surfaces only) */
+.terminal-copper-surface {
+  background:
+    radial-gradient(100% 95% at 88% 12%, rgba(235, 143, 82, 0.68) 0%, rgba(176, 94, 43, 0.4) 38%, rgba(28, 21, 16, 0.97) 82%),
+    #14110f;
+  border: 1px solid rgba(245, 165, 110, 0.22);
+  border-radius: 20px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 216, 184, 0.16),
+    0 20px 40px -24px rgba(235, 123, 63, 0.32);
+  animation: panelEnter 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 260ms ease;
+}
+
+.terminal-copper-surface:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 216, 184, 0.22),
+    0 24px 48px -22px rgba(235, 123, 63, 0.42);
+}
+
+/* Brushed dark obsidian foreground account card */
+.terminal-metal-card {
+  background:
+    radial-gradient(110% 100% at 92% 18%, rgba(235, 143, 82, 0.22) 0%, transparent 55%),
+    linear-gradient(135deg, rgba(44, 38, 33, 0.93) 0%, rgba(20, 18, 16, 0.97) 52%, rgba(28, 24, 21, 0.98) 100%);
+  border: 1px solid var(--ifi-border-strong);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 18px 36px -14px rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(10px);
+  animation: panelEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), border-color 220ms ease;
+}
+
+.terminal-metal-card:hover {
+  transform: translateY(-1.5px);
+  border-color: rgba(241, 155, 101, 0.32);
+}
+
+/* Frosted back card layers */
+.terminal-glass-peek {
+  background: linear-gradient(180deg, rgba(255, 224, 194, 0.08) 0%, rgba(255, 224, 194, 0.02) 100%);
+  border: 1px solid rgba(208, 165, 126, 0.16);
+  border-radius: 14px;
+  backdrop-filter: blur(8px);
+}
+
+/* Cinematic transitions across the entire site */
+@keyframes panelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes sidebarLabelIn {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes heroAuraDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(4%, -3%, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes statusPing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
+@keyframes navActiveGlow {
+  0%, 100% {
+    box-shadow: 0 8px 20px -6px rgba(242, 116, 56, 0.6);
+  }
+  50% {
+    box-shadow: 0 10px 26px -4px rgba(242, 116, 56, 0.85);
+  }
+}
+
+@keyframes tableRowEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ifiTickerScroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ifi-ticker-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: ifiTickerScroll 52s linear infinite;
+}
+
+.ifi-ticker-viewport:hover .ifi-ticker-track,
+.ifi-ticker-track.is-paused {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ifi-ticker-track {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+.reduce-motion .ifi-ticker-track {
+  animation: none !important;
+  transform: none !important;
+}
+
+@keyframes metricPulseUp {
+  0% {
+    background-color: rgba(62, 224, 143, 0.22);
+    border-radius: 6px;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes metricPulseDown {
+  0% {
+    background-color: rgba(242, 107, 107, 0.22);
+    border-radius: 6px;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.animate-panel-enter {
+  animation: panelEnter 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-page-enter {
+  animation: pageFadeIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-drawer-in {
+  animation: drawerSlideIn 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-sidebar-label {
+  animation: sidebarLabelIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-nav-active {
+  animation: navActiveGlow 3.2s ease-in-out infinite;
+}
+
+.animate-status-ping {
+  animation: statusPing 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.animate-row-enter {
+  animation: tableRowEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-pulse-up {
+  animation: metricPulseUp 650ms ease-out;
+}
+
+.animate-pulse-down {
+  animation: metricPulseDown 650ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-panel-enter,
+  .animate-page-enter,
+  .animate-drawer-in,
+  .animate-sidebar-label,
+  .animate-nav-active,
+  .animate-status-ping,
+  .animate-row-enter,
+  .animate-pulse-up,
+  .animate-pulse-down,
+  .terminal-panel,
+  .terminal-surface-elevated,
+  .terminal-hero-chart,
+  .terminal-hero-chart::after,
+  .terminal-copper-surface,
+  .terminal-metal-card,
+  * {
+    animation: none !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.reduce-motion .animate-panel-enter,
+.reduce-motion .animate-page-enter,
+.reduce-motion .animate-drawer-in,
+.reduce-motion .animate-sidebar-label,
+.reduce-motion .animate-nav-active,
+.reduce-motion .animate-status-ping,
+.reduce-motion .animate-row-enter,
+.reduce-motion .animate-pulse-up,
+.reduce-motion .animate-pulse-down,
+.reduce-motion .terminal-panel,
+.reduce-motion .terminal-surface-elevated,
+.reduce-motion .terminal-hero-chart,
+.reduce-motion .terminal-hero-chart::after,
+.reduce-motion .terminal-copper-surface,
+.reduce-motion .terminal-metal-card,
+.reduce-motion * {
+  animation: none !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

@@ -1,0 +1,324 @@
+"""FastAPI application factory, lifecycle management, and middleware setup."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import logging
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.agents.bootstrap import AgentAndWorkerRuntimeBootstrap
+from app.api.router import api_v1_router
+from app.core.config import Settings, get_settings
+from app.core.exceptions import register_exception_handlers
+from app.core.logging import configure_logging
+from app.database.redis import create_redis_client
+from app.database.session import create_db_engine, create_session_factory
+from app.events_backbone.service import EventBackboneService
+from app.market_data.providers.alpaca.provider import AlpacaProvider
+from app.market_data.providers.alpaca.websocket import AlpacaWebSocketManager
+from app.market_data.providers.binance.events import BinanceEventPublisher
+from app.market_data.providers.binance.provider import BinanceSpotProvider
+from app.market_data.providers.binance.websocket import BinanceWebSocketManager
+from app.market_data.providers.frankfurter.provider import FrankfurterProvider
+from app.market_data.providers.fred.provider import FredProvider
+from app.market_data.providers.nse.provider import NseBsePublicProvider
+from app.market_data.providers.registry import ProviderRegistry
+from app.market_data.providers.sec_edgar.provider import SecEdgarProvider
+from app.market_data.providers.twelve_data.provider import TwelveDataProvider
+from app.market_data.providers.twelve_data.websocket import TwelveDataWebSocketManager
+from app.market_data.aggregation.service import SectorMarketAggregationService
+from app.market_data.confirmation.service import MultiTimeframeConfirmationService
+from app.market_data.flow.analytics_service import OrderFlowAnalyticsService
+from app.market_data.flow.service import TradeFlowClassificationService
+from app.market_data.flow_scoring.service import FlowStrengthScoringService
+from app.market_data.institutional.service import InstitutionalActivityService
+from app.market_data.leaderboards.service import LeaderboardRankingService
+from app.market_data.orchestration.service import IntelligencePipelineService
+from app.fundamental.evidence import EvidenceIntelligenceService
+from app.fundamental.llm import LocalAIGatewayService
+from app.fundamental.service import FundamentalDataService
+from app.monitoring.service import PipelineMonitoringService
+from app.market_data.replay.service import HistoricalReplayService
+from app.market_data.scheduler.service import WindowSchedulerService
+from app.market_data.signals.service import InstitutionalFlowSignalService
+from app.market_data.providers.upstox.provider import UpstoxProvider
+from app.market_data.providers.upstox.websocket import UpstoxWebSocketManager
+from app.market_data.quality.quality_engine import MarketDataQualityEngine
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Initialize and cleanly tear down database, Redis, and provider resources."""
+    settings: Settings = app.state.settings
+    logger.info(
+        "Starting %s v%s in %s environment",
+        settings.PROJECT_NAME,
+        settings.PROJECT_VERSION,
+        settings.APP_ENV,
+    )
+
+    db_engine = create_db_engine(settings.DATABASE_URL)
+    db_session_factory = create_session_factory(db_engine)
+    redis_client = create_redis_client(settings.REDIS_URL)
+
+    custom_registry = getattr(app.state, "provider_registry", None)
+    provider_registry = custom_registry or ProviderRegistry()
+    binance_provider = BinanceSpotProvider(settings=settings)
+    twelve_data_provider = TwelveDataProvider(settings=settings)
+    alpaca_provider = AlpacaProvider(settings=settings)
+    upstox_provider = UpstoxProvider(settings=settings)
+    if custom_registry is None:
+        for p in (binance_provider, twelve_data_provider, alpaca_provider, upstox_provider):
+            if provider_registry.get(p.provider_code) is None:
+                provider_registry.register(p)
+
+    from app.entitlements.policy import DataAccessPolicyService
+    from app.entitlements.registry import (
+        ProviderEntitlementRegistry,
+        seed_default_entitlements,
+    )
+
+    entitlement_registry = seed_default_entitlements(ProviderEntitlementRegistry())
+    data_access_policy_service = DataAccessPolicyService(entitlement_registry)
+
+    ws_manager = BinanceWebSocketManager(
+        ws_base_url=settings.BINANCE_WS_BASE_URL,
+        max_retries=settings.BINANCE_RECONNECT_MAX_RETRIES,
+        max_buffer_size=settings.BINANCE_MAX_BUFFER_SIZE,
+        event_publisher=BinanceEventPublisher(
+            redis_client,
+            policy_service=data_access_policy_service,
+        ),
+    )
+    td_ws_manager = TwelveDataWebSocketManager(
+        ws_url=settings.TWELVE_DATA_WS_URL,
+        api_key=settings.TWELVE_DATA_API_KEY.get_secret_value() if settings.TWELVE_DATA_API_KEY else None,
+        max_symbols=settings.TWELVE_DATA_MAX_SYMBOLS_PER_BATCH,
+        max_retries=settings.TWELVE_DATA_MAX_RETRIES,
+    )
+    alpaca_ws_manager = AlpacaWebSocketManager(
+        ws_url=settings.ALPACA_STOCK_WS_URL,
+        api_key=settings.ALPACA_API_KEY.get_secret_value() if settings.ALPACA_API_KEY else None,
+        api_secret=settings.ALPACA_API_SECRET.get_secret_value() if settings.ALPACA_API_SECRET else None,
+        max_symbols=settings.ALPACA_MAX_WS_SYMBOLS,
+        max_retries=settings.ALPACA_MAX_RETRIES,
+    )
+
+    app.state.db_engine = db_engine
+    app.state.db_session_factory = db_session_factory
+    app.state.redis_client = redis_client
+    app.state.provider_registry = provider_registry
+    app.state.binance_provider = binance_provider
+    app.state.binance_ws_manager = ws_manager
+    app.state.twelve_data_provider = twelve_data_provider
+    app.state.twelve_data_ws_manager = td_ws_manager
+    app.state.alpaca_provider = alpaca_provider
+    app.state.alpaca_ws_manager = alpaca_ws_manager
+
+    frankfurter_provider = FrankfurterProvider(settings=settings)
+    app.state.frankfurter_provider = frankfurter_provider
+
+    fred_provider = FredProvider(settings=settings)
+    app.state.fred_provider = fred_provider
+
+    sec_edgar_provider = SecEdgarProvider(settings=settings)
+    app.state.sec_edgar_provider = sec_edgar_provider
+
+    upstox_ws_manager = UpstoxWebSocketManager(
+        client=upstox_provider.client,
+        max_reconnect_attempts=settings.UPSTOX_MAX_RECONNECT_ATTEMPTS,
+        reconnect_backoff_seconds=settings.UPSTOX_RECONNECT_BACKOFF_SECONDS,
+        heartbeat_timeout_seconds=settings.UPSTOX_HEARTBEAT_TIMEOUT_SECONDS,
+    )
+
+    app.state.entitlement_registry = entitlement_registry
+    app.state.data_access_policy_service = data_access_policy_service
+    app.state.upstox_provider = upstox_provider
+    app.state.upstox_ws_manager = upstox_ws_manager
+    app.state.quality_engine = MarketDataQualityEngine()
+    app.state.trade_flow_service = TradeFlowClassificationService(
+        policy_service=data_access_policy_service,
+        quality_engine=app.state.quality_engine,
+    )
+    app.state.order_flow_analytics_service = OrderFlowAnalyticsService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.institutional_activity_service = InstitutionalActivityService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.flow_strength_service = FlowStrengthScoringService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.confirmation_service = MultiTimeframeConfirmationService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.aggregation_service = SectorMarketAggregationService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.leaderboard_service = LeaderboardRankingService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.signal_service = InstitutionalFlowSignalService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.orchestration_service = IntelligencePipelineService(
+        policy_service=data_access_policy_service,
+    )
+    app.state.event_backbone_service = EventBackboneService(
+        redis_client=redis_client,
+        policy_service=data_access_policy_service,
+    )
+    app.state.scheduler_service = WindowSchedulerService(
+        policy_service=data_access_policy_service,
+        orchestration_service=app.state.orchestration_service,
+        redis_client=redis_client,
+    )
+    app.state.replay_service = HistoricalReplayService(
+        policy_service=data_access_policy_service,
+        orchestration_service=app.state.orchestration_service,
+        live_backpressure=app.state.scheduler_service.backpressure,
+        redis_client=redis_client,
+    )
+    nse_bse_provider = NseBsePublicProvider()
+    if custom_registry is None and provider_registry.get(nse_bse_provider.provider_code) is None:
+        provider_registry.register(nse_bse_provider)
+    app.state.nse_bse_provider = nse_bse_provider
+    app.state.fundamental_service = FundamentalDataService(
+        policy_service=data_access_policy_service,
+        event_backbone=app.state.event_backbone_service,
+    )
+    app.state.evidence_service = EvidenceIntelligenceService(
+        policy_service=data_access_policy_service,
+        event_backbone=app.state.event_backbone_service,
+    )
+    app.state.local_llm_gateway = LocalAIGatewayService()
+    from app.backtesting.service import BacktestingService
+    from app.paper_trading.service import PaperTradingService
+    from app.risk.service import RiskManagementService
+    from app.security.service import SecurityService
+
+    app.state.security_service = SecurityService(settings=settings)
+    try:
+        async with db_session_factory() as sec_session:
+            await app.state.security_service.seed_rbac(sec_session)
+            await app.state.security_service.bootstrap_super_admin_if_configured(sec_session)
+            await sec_session.commit()
+    except Exception as exc:
+        logger.warning("Security RBAC startup seed skipped/deferred: %s", exc)
+
+    app.state.monitoring_service = PipelineMonitoringService(
+        orchestration_service=app.state.orchestration_service,
+        event_backbone_service=app.state.event_backbone_service,
+        scheduler_service=app.state.scheduler_service,
+        replay_service=app.state.replay_service,
+        provider_registry=provider_registry,
+        db_engine=db_engine,
+        redis_client=redis_client,
+    )
+    app.state.risk_service = RiskManagementService(
+        policy_service=data_access_policy_service,
+        event_backbone=app.state.event_backbone_service,
+        monitoring_service=app.state.monitoring_service,
+    )
+    app.state.paper_trading_service = PaperTradingService(
+        settings=settings,
+        risk_service=app.state.risk_service,
+        event_backbone=app.state.event_backbone_service,
+        monitoring_service=app.state.monitoring_service,
+    )
+    app.state.backtesting_service = BacktestingService(
+        settings=settings,
+        policy_service=data_access_policy_service,
+        event_backbone=app.state.event_backbone_service,
+        monitoring_service=app.state.monitoring_service,
+    )
+    from app.surveillance.service import InstitutionalSurveillanceService
+
+    app.state.surveillance_service = InstitutionalSurveillanceService(
+        settings=settings,
+        policy_service=data_access_policy_service,
+        institutional_service=app.state.institutional_activity_service,
+        flow_strength_service=app.state.flow_strength_service,
+        confirmation_service=app.state.confirmation_service,
+        event_backbone=app.state.event_backbone_service,
+    )
+    app.state.agent_bootstrap = AgentAndWorkerRuntimeBootstrap(
+        settings=settings,
+        policy_service=data_access_policy_service,
+        event_backbone=app.state.event_backbone_service,
+        scheduler_service=app.state.scheduler_service,
+        monitoring_service=app.state.monitoring_service,
+        provider_registry=provider_registry,
+        quality_engine=app.state.quality_engine,
+        flow_scoring_service=app.state.flow_strength_service,
+        confirmation_service=app.state.confirmation_service,
+        aggregation_service=app.state.aggregation_service,
+        leaderboard_service=app.state.leaderboard_service,
+        redis_client=redis_client,
+    )
+    app.state.agent_bootstrap.surveillance_service = app.state.surveillance_service
+    await app.state.agent_bootstrap.start()
+
+    try:
+        yield
+    finally:
+        logger.info("Shutting down %s", settings.PROJECT_NAME)
+        await ws_manager.stop()
+        await td_ws_manager.stop()
+        await alpaca_ws_manager.stop()
+        await upstox_ws_manager.stop()
+        await app.state.agent_bootstrap.stop()
+        await binance_provider.rest_client.aclose()
+        await twelve_data_provider.client.aclose()
+        await alpaca_provider.client.aclose()
+        await upstox_provider.client.aclose()
+        await frankfurter_provider.client.aclose()
+        await fred_provider.client.aclose()
+        await sec_edgar_provider.client.aclose()
+        await nse_bse_provider.client.aclose()
+        await redis_client.aclose()
+        await db_engine.dispose()
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Construct and configure the FastAPI application."""
+    resolved_settings = settings or get_settings()
+    configure_logging(resolved_settings.LOG_LEVEL)
+
+    app = FastAPI(
+        title=resolved_settings.PROJECT_NAME,
+        version=resolved_settings.PROJECT_VERSION,
+        description=(
+            "Multi-market quantitative trading research platform API. "
+            "Milestone 1: Infrastructure, configuration, and health diagnostics."
+        ),
+        openapi_url=(
+            f"{resolved_settings.API_V1_PREFIX}/openapi.json"
+            if resolved_settings.docs_enabled
+            else None
+        ),
+        docs_url="/docs" if resolved_settings.docs_enabled else None,
+        redoc_url="/redoc" if resolved_settings.docs_enabled else None,
+        lifespan=lifespan,
+    )
+    app.state.settings = resolved_settings
+
+    if resolved_settings.CORS_ORIGINS:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=resolved_settings.CORS_ORIGINS,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    register_exception_handlers(app)
+    app.include_router(api_v1_router, prefix=resolved_settings.API_V1_PREFIX)
+    return app
+
+
+app = create_app()
+

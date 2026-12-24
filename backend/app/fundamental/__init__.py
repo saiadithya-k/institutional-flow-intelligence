@@ -1,0 +1,67 @@
+"""M3.1 Fundamental Intelligence Data Foundation package."""
+
+from app.fundamental.enums import (
+    AccountingScope,
+    ExtractionStatus,
+    FactRevisionStatus,
+    FilingType,
+    FundamentalJuryRole,
+    FundamentalResearchRunState,
+    FundamentalSpecialistRole,
+    PeriodType,
+    VerificationStatus,
+)
+from app.fundamental.models import (
+    FundamentalCompany,
+    FundamentalFiling,
+    FundamentalFilingDocument,
+    FundamentalFinancialFact,
+    FundamentalFinancialPeriod,
+    FundamentalMaterialEvent,
+    FundamentalResearchRun,
+    FundamentalShareholdingSnapshot,
+    FundamentalSource,
+)
+from app.fundamental.schemas import (
+    FundamentalCompanySchema,
+    FundamentalFilingDocumentSchema,
+    FundamentalFilingSchema,
+    FundamentalFinancialFactSchema,
+    FundamentalFinancialPeriodSchema,
+    FundamentalMaterialEventSchema,
+    FundamentalResearchRunSchema,
+    FundamentalShareholdingSnapshotSchema,
+    FundamentalSourceSchema,
+)
+from app.fundamental.service import FundamentalDataService
+
+__all__ = [
+    "AccountingScope",
+    "ExtractionStatus",
+    "FactRevisionStatus",
+    "FilingType",
+    "FundamentalCompany",
+    "FundamentalCompanySchema",
+    "FundamentalDataService",
+    "FundamentalFiling",
+    "FundamentalFilingDocument",
+    "FundamentalFilingDocumentSchema",
+    "FundamentalFilingSchema",
+    "FundamentalFinancialFact",
+    "FundamentalFinancialFactSchema",
+    "FundamentalFinancialPeriod",
+    "FundamentalFinancialPeriodSchema",
+    "FundamentalJuryRole",
+    "FundamentalMaterialEvent",
+    "FundamentalMaterialEventSchema",
+    "FundamentalResearchRun",
+    "FundamentalResearchRunSchema",
+    "FundamentalResearchRunState",
+    "FundamentalShareholdingSnapshot",
+    "FundamentalShareholdingSnapshotSchema",
+    "FundamentalSource",
+    "FundamentalSourceSchema",
+    "FundamentalSpecialistRole",
+    "PeriodType",
+    "VerificationStatus",
+]

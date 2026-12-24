@@ -1,0 +1,32 @@
+"""Enumerations for M3.7 Backtesting & Market Regime Context."""
+
+from enum import Enum
+
+
+class BacktestRunStatus(str, Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    COMPLETED_QUALIFIED = "COMPLETED_QUALIFIED"
+    FAILED = "FAILED"
+
+
+class MarketRegimeLabel(str, Enum):
+    STRONG_BULLISH = "STRONG_BULLISH"
+    WEAK_BULLISH = "WEAK_BULLISH"
+    SIDEWAYS_CONSOLIDATION = "SIDEWAYS_CONSOLIDATION"
+    WEAK_BEARISH = "WEAK_BEARISH"
+    STRONG_BEARISH = "STRONG_BEARISH"
+    HIGH_VOLATILITY_UNCERTAIN = "HIGH_VOLATILITY_UNCERTAIN"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+
+
+class PositionSizingMethod(str, Enum):
+    FIXED_QUANTITY = "FIXED_QUANTITY"
+    PCT_OF_EQUITY = "PCT_OF_EQUITY"
+
+
+class SignalDirection(str, Enum):
+    BULLISH = "BULLISH"
+    BEARISH = "BEARISH"
+    NEUTRAL = "NEUTRAL"

@@ -1,0 +1,2 @@
+"""Macroeconomic API routes package."""
+

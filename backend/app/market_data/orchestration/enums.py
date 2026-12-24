@@ -1,0 +1,51 @@
+"""Domain enums for M2.4.1 End-to-End Intelligence Pipeline Orchestrator."""
+
+from enum import Enum
+
+
+class PipelineState(str, Enum):
+    """Overall execution state of a pipeline run."""
+
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    COMPLETED_WITH_SKIPS = "COMPLETED_WITH_SKIPS"
+    PARTIALLY_FAILED = "PARTIALLY_FAILED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class StageState(str, Enum):
+    """Execution state of an individual pipeline stage."""
+
+    PENDING = "PENDING"
+    READY = "READY"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    SKIPPED_UNSUPPORTED = "SKIPPED_UNSUPPORTED"
+    SKIPPED_NOT_APPLICABLE = "SKIPPED_NOT_APPLICABLE"
+    BLOCKED_DEPENDENCY = "BLOCKED_DEPENDENCY"
+    RETRYABLE_FAILURE = "RETRYABLE_FAILURE"
+    PERMANENT_FAILURE = "PERMANENT_FAILURE"
+
+
+class PipelineStageName(str, Enum):
+    """Canonical stages of the IFI intelligence pipeline."""
+
+    INGESTION_EVENT = "INGESTION_EVENT"
+    DATA_QUALITY = "DATA_QUALITY"
+    TRADE_CLASSIFICATION = "TRADE_CLASSIFICATION"
+    ORDER_FLOW_ANALYTICS = "ORDER_FLOW_ANALYTICS"
+    INSTITUTIONAL_DETECTION = "INSTITUTIONAL_DETECTION"
+    FLOW_STRENGTH_SCORING = "FLOW_STRENGTH_SCORING"
+    MULTI_TIMEFRAME_CONFIRMATION = "MULTI_TIMEFRAME_CONFIRMATION"
+    SECTOR_MARKET_AGGREGATION = "SECTOR_MARKET_AGGREGATION"
+    LEADERBOARD_RANKING = "LEADERBOARD_RANKING"
+    SIGNAL_GENERATION = "SIGNAL_GENERATION"
+
+
+class ErrorCategory(str, Enum):
+    """Explicit failure classification for retry & resume decisions."""
+
+    RETRYABLE = "RETRYABLE"
+    PERMANENT = "PERMANENT"
