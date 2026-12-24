@@ -11,6 +11,7 @@ import { SectionHeader } from "@/components/ui/SectionHeader";
 import { EmptyState, ErrorState } from "@/components/ui/StatePanels";
 import { useToast } from "@/components/ui/ToastProvider";
 import { formatTimestamp } from "@/lib/format";
+import { PAPER_EXCHANGES } from "@/lib/paperExchanges";
 import { apiRequest } from "@/services/apiClient";
 import { ApiError, PaperAccountItem, RiskHealthResponse, RiskPaperSnapshot } from "@/types/api";
 
@@ -30,7 +31,7 @@ export const RiskManagementPage: React.FC = () => {
   const [symbol, setSymbol] = useState("RELIANCE");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [quantity, setQuantity] = useState("10");
-  const [price, setPrice] = useState("2500");
+  const [exchange, setExchange] = useState("NSE");
   const [evalResult, setEvalResult] = useState<Record<string, unknown> | null>(null);
   const [evalHistory, setEvalHistory] = useState<RiskEvalHistoryItem[]>([]);
 
@@ -72,22 +73,15 @@ export const RiskManagementPage: React.FC = () => {
         body: {
           account_id: activeAccountId,
           symbol: symbol.trim().toUpperCase(),
-          market: "NSE",
+          exchange,
           side,
-          order_type: "LIMIT",
-          quantity: Number(quantity) || 1,
-          limit_price: Number(price) || 100,
-          reference_price: Number(price) || 100,
+          quantity,
         },
       }),
     onSuccess: (res) => {
       setEvalResult(res);
       const decision = String(res.decision ?? (res.approved ? "APPROVED" : "REJECTED"));
-      const reasons = Array.isArray(res.reasons)
-        ? res.reasons.map(String)
-        : Array.isArray(res.violations)
-          ? res.violations.map(String)
-          : [];
+      const reasons = Array.isArray(res.triggered_constraints) ? res.triggered_constraints.map(String) : [];
       setEvalHistory((prev) => [
         {
           id: `${Date.now()}`,
@@ -197,7 +191,17 @@ export const RiskManagementPage: React.FC = () => {
                     </select>
                   </div>
                   <Input label="Quantity" type="number" min={1} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
-                  <Input label="Reference Price" type="number" min={1} value={price} onChange={(e) => setPrice(e.target.value)} />
+                  <div>
+                    <label htmlFor="risk-exchange" className="block text-[11px] font-medium uppercase tracking-wider text-[#9c948c] mb-1.5">Exchange</label>
+                    <select
+                      id="risk-exchange"
+                      value={exchange}
+                      onChange={(e) => setExchange(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg bg-[#0d0c0a] border border-white/[0.09] text-xs text-[#f5f2ef]"
+                    >
+                      {PAPER_EXCHANGES.map((x) => <option key={x} value={x}>{x}</option>)}
+                    </select>
+                  </div>
                 </div>
                 <Button onClick={() => evalMut.mutate()} disabled={evalMut.isPending} className="w-full">
                   {evalMut.isPending ? "Evaluating..." : "Run Pre-Trade Risk Check"}

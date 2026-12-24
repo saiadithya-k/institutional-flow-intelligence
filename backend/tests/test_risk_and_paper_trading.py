@@ -26,6 +26,7 @@ from app.paper_trading.models import (
     PaperPositionModel,
     PaperTradeModel,
 )
+from app.paper_trading.pricing import ServerPrice
 from app.paper_trading.schemas import CreatePaperAccountRequest, PlacePaperOrderRequest, TransactionCostConfig
 from app.paper_trading.service import PaperTradingService
 from app.risk.engine import compute_portfolio_risk, evaluate_order_risk
@@ -66,6 +67,24 @@ def _approved_policy() -> DataAccessPolicyService:
     upstox.access_scope = DataAccessScope.PERSONAL
     upstox.allowed_paper_trading = True
     return DataAccessPolicyService(reg)
+
+
+class _FixedPrices:
+    """Stands in for saved market data."""
+
+    price = Decimal("2500")
+
+    async def get_price(self, *, symbol: str, exchange: str, **_: object) -> ServerPrice:
+        return ServerPrice(
+            price=self.price,
+            timestamp=datetime.now(timezone.utc),
+            provider_code="UPSTOX",
+            access_scope=DataAccessScope.PERSONAL,
+            symbol=symbol,
+            exchange=exchange,
+            currency="INR",
+            sector="ENERGY",
+        )
 
 
 def _make_order(account_id, **overrides) -> RiskOrderInput:
@@ -237,12 +256,13 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
     policy = _approved_policy()
     mon = PipelineMonitoringService()
     risk_svc = RiskManagementService(policy_service=policy, monitoring_service=mon)
+    prices = _FixedPrices()
     paper_svc = PaperTradingService(
         settings=_settings(),
         risk_service=risk_svc,
         monitoring_service=mon,
+        price_service=prices,
     )
-    now = datetime.now(timezone.utc)
     owner = f"owner-{uuid4().hex[:8]}"
 
     async with factory() as session:
@@ -258,19 +278,17 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
             account_id=acct.account_id,
             idempotency_key=f"buy-1-{uuid4().hex[:8]}",
             symbol="RELIANCE",
-            instrument_id=101,
             exchange="NSE",
-            sector="ENERGY",
-            provider_code="UPSTOX",
-            access_scope=DataAccessScope.PERSONAL,
             side=OrderSide.BUY,
             order_type=PaperOrderType.MARKET,
             quantity=Decimal("20"),
-            reference_price=Decimal("2500"),
-            price_timestamp=now,
+        )
+        buy_order = await paper_svc.place_order(
+            owner_id=owner,
+            req=buy_req,
+            session=session,
             cost_config=TransactionCostConfig(slippage_bps=Decimal("10"), fee_bps=Decimal("5")),
         )
-        buy_order = await paper_svc.place_order(owner_id=owner, req=buy_req, session=session)
         await session.commit()
         assert buy_order.status == PaperOrderStatus.FILLED
         assert buy_order.filled_quantity == Decimal("20")
@@ -288,20 +306,14 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
                 account_id=acct.account_id,
                 idempotency_key=f"buy-part-{uuid4().hex[:8]}",
                 symbol="RELIANCE",
-                instrument_id=101,
                 exchange="NSE",
-                sector="ENERGY",
-                provider_code="UPSTOX",
-                access_scope=DataAccessScope.PERSONAL,
                 side=OrderSide.BUY,
                 order_type=PaperOrderType.LIMIT,
                 quantity=Decimal("10"),
                 limit_price=Decimal("2510"),
-                reference_price=Decimal("2500"),
-                price_timestamp=now,
-                available_fill_quantity=Decimal("4"),
             ),
             session=session,
+            available_fill_quantity=Decimal("4"),
         )
         await session.commit()
         assert partial_order.status == PaperOrderStatus.PARTIALLY_FILLED
@@ -314,17 +326,11 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
                 account_id=acct.account_id,
                 idempotency_key=f"sl-{uuid4().hex[:8]}",
                 symbol="RELIANCE",
-                instrument_id=101,
                 exchange="NSE",
-                sector="ENERGY",
-                provider_code="UPSTOX",
-                access_scope=DataAccessScope.PERSONAL,
                 side=OrderSide.SELL,
                 order_type=PaperOrderType.STOP_LOSS,
                 quantity=Decimal("5"),
                 stop_price=Decimal("2400"),
-                reference_price=Decimal("2500"),
-                price_timestamp=now,
             ),
             session=session,
         )
@@ -334,22 +340,17 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
         await session.commit()
 
         # Sell 10 shares to realize P&L
+        prices.price = Decimal("2600")
         sell_order = await paper_svc.place_order(
             owner_id=owner,
             req=PlacePaperOrderRequest(
                 account_id=acct.account_id,
                 idempotency_key=f"sell-1-{uuid4().hex[:8]}",
                 symbol="RELIANCE",
-                instrument_id=101,
                 exchange="NSE",
-                sector="ENERGY",
-                provider_code="UPSTOX",
-                access_scope=DataAccessScope.PERSONAL,
                 side=OrderSide.SELL,
                 order_type=PaperOrderType.MARKET,
                 quantity=Decimal("10"),
-                reference_price=Decimal("2600"),
-                price_timestamp=now,
             ),
             session=session,
         )
@@ -369,6 +370,7 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
 
         # Transaction rollback verification
         pre_cash = (await paper_svc.get_account(account_id=acct.account_id, owner_id=owner, session=session)).cash_balance
+        prices.price = Decimal("3000")
         try:
             await paper_svc.place_order(
                 owner_id=owner,
@@ -377,12 +379,9 @@ async def test_paper_execution_accounting_reconstruction_and_rollback() -> None:
                     idempotency_key=f"rb-{uuid4().hex[:8]}",
                     symbol="TCS",
                     exchange="NSE",
-                    provider_code="UPSTOX",
                     side=OrderSide.BUY,
                     order_type=PaperOrderType.MARKET,
                     quantity=Decimal("5"),
-                    reference_price=Decimal("3000"),
-                    price_timestamp=now,
                 ),
                 session=session,
             )

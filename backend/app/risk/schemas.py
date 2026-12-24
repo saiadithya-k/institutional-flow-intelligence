@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.entitlements.enums import DataAccessScope
 from app.risk.enums import OrderSide, RiskDecisionStatus
@@ -96,6 +96,18 @@ class RiskPortfolioContext(BaseModel):
     peak_equity: Decimal
     daily_realized_pnl: Decimal = Decimal("0")
     positions: list[RiskPositionSnapshot] = Field(default_factory=list)
+
+
+class RiskCheckRequest(BaseModel):
+    """A user's "what if" order. The server supplies the price, portfolio and limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: UUID
+    symbol: str = Field(min_length=1, max_length=64)
+    exchange: str = Field(default="NSE", min_length=1, max_length=32)
+    side: OrderSide
+    quantity: Decimal
 
 
 class RiskEvaluationRequest(BaseModel):

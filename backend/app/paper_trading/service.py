@@ -25,6 +25,7 @@ from app.paper_trading.models import (
     PaperPositionModel,
     PaperTradeModel,
 )
+from app.paper_trading.pricing import PaperPriceService, ServerPrice
 from app.paper_trading.schemas import (
     CreatePaperAccountRequest,
     PaperAccountResponse,
@@ -39,6 +40,8 @@ from app.paper_trading.schemas import (
 )
 from app.risk.enums import OrderSide, RiskDecisionStatus
 from app.risk.schemas import (
+    RiskCheckRequest,
+    RiskDecision,
     RiskEvaluationRequest,
     RiskOrderInput,
     RiskPortfolioContext,
@@ -63,11 +66,13 @@ class PaperTradingService:
         risk_service: RiskManagementService,
         event_backbone: EventBackboneService | None = None,
         monitoring_service: PipelineMonitoringService | None = None,
+        price_service: PaperPriceService | None = None,
     ) -> None:
         self.settings = settings
         self.risk_service = risk_service
         self.event_backbone = event_backbone
         self.monitoring_service = monitoring_service
+        self.price_service = price_service or PaperPriceService(policy_service=risk_service.policy_service)
 
     def assert_paper_only_boundary(self) -> None:
         if self.settings.ENABLE_LIVE_TRADING or not self.settings.ENABLE_PAPER_TRADING:
@@ -285,13 +290,81 @@ class PaperTradingService:
             positions=snaps,
         )
 
+    async def _price_for(
+        self,
+        account: PaperAccountModel,
+        *,
+        symbol: str,
+        exchange: str,
+        side: OrderSide,
+        session: AsyncSession,
+    ) -> ServerPrice:
+        price = await self.price_service.get_price(symbol=symbol, exchange=exchange, side=side, session=session)
+        if price.currency != account.base_currency.upper():
+            raise IFIException(
+                status_code=422,
+                error_code="CURRENCY_MISMATCH",
+                message=f"{price.symbol} trades in {price.currency}, but this account holds {account.base_currency}.",
+            )
+        return price
+
+    async def _evaluate_risk(
+        self,
+        account: PaperAccountModel,
+        *,
+        price: ServerPrice,
+        side: OrderSide,
+        quantity: Decimal,
+        cost_cfg: TransactionCostConfig,
+        session: AsyncSession,
+    ) -> RiskDecision:
+        notional = max(Decimal("0"), quantity * price.price)
+        return await self.risk_service.evaluate(
+            RiskEvaluationRequest(
+                order=RiskOrderInput(
+                    account_id=account.account_id,
+                    symbol=price.symbol,
+                    instrument_id=price.instrument_id,
+                    exchange=price.exchange,
+                    sector=price.sector,
+                    provider_code=price.provider_code,
+                    access_scope=price.access_scope,
+                    side=side,
+                    quantity=quantity,
+                    reference_price=price.price,
+                    price_timestamp=price.timestamp,
+                    is_trading_session_open=price.is_session_open,
+                    is_instrument_eligible=price.is_eligible,
+                    estimated_fees=max(cost_cfg.min_fee, _q4(notional * (cost_cfg.fee_bps / Decimal("10000")))),
+                ),
+                portfolio=await self.build_portfolio_context(account=account, session=session),
+            ),
+            session=session,
+        )
+
+    async def check_risk(
+        self, *, owner_id: str, req: RiskCheckRequest, session: AsyncSession
+    ) -> RiskDecision:
+        """Run the risk check for an order without placing it."""
+        acct = await self._get_owned_account(account_id=req.account_id, owner_id=owner_id, session=session)
+        price = await self._price_for(acct, symbol=req.symbol, exchange=req.exchange, side=req.side, session=session)
+        return await self._evaluate_risk(
+            acct, price=price, side=req.side, quantity=req.quantity, cost_cfg=TransactionCostConfig(), session=session
+        )
+
     async def place_order(
         self,
         *,
         owner_id: str,
         req: PlacePaperOrderRequest,
         session: AsyncSession,
+        cost_config: TransactionCostConfig | None = None,
+        available_fill_quantity: Decimal | None = None,
     ) -> PaperOrderResponse:
+        """Simulate an order at the server's own market price.
+
+        `cost_config` and `available_fill_quantity` are for trusted callers. No route passes them on.
+        """
         t0 = time.perf_counter()
         self.assert_paper_only_boundary()
         acct = await self._get_owned_account(account_id=req.account_id, owner_id=owner_id, session=session)
@@ -313,32 +386,10 @@ class PaperTradingService:
                 self.monitoring_service.record_paper_order(duplicate_prevented=True)
             return self._to_order_resp(existing)
 
-        cost_cfg = req.cost_config or TransactionCostConfig()
-        est_notional = max(Decimal("0"), req.quantity * req.reference_price)
-        est_fees = max(cost_cfg.min_fee, _q4(est_notional * (cost_cfg.fee_bps / Decimal("10000"))))
-
-        portfolio_ctx = await self.build_portfolio_context(account=acct, session=session)
-        risk_decision = await self.risk_service.evaluate(
-            RiskEvaluationRequest(
-                order=RiskOrderInput(
-                    account_id=acct.account_id,
-                    symbol=req.symbol,
-                    instrument_id=req.instrument_id,
-                    exchange=req.exchange,
-                    sector=req.sector,
-                    provider_code=req.provider_code,
-                    access_scope=req.access_scope,
-                    side=req.side,
-                    quantity=req.quantity,
-                    reference_price=req.reference_price,
-                    price_timestamp=req.price_timestamp,
-                    is_trading_session_open=req.is_trading_session_open,
-                    is_instrument_eligible=req.is_instrument_eligible,
-                    estimated_fees=est_fees,
-                ),
-                portfolio=portfolio_ctx,
-            ),
-            session=session,
+        cost_cfg = cost_config or TransactionCostConfig()
+        price = await self._price_for(acct, symbol=req.symbol, exchange=req.exchange, side=req.side, session=session)
+        risk_decision = await self._evaluate_risk(
+            acct, price=price, side=req.side, quantity=req.quantity, cost_cfg=cost_cfg, session=session
         )
 
         now = datetime.now(timezone.utc)
@@ -346,17 +397,17 @@ class PaperTradingService:
             order_id=uuid4(),
             account_id=acct.account_id,
             idempotency_key=req.idempotency_key,
-            instrument_id=req.instrument_id,
-            symbol=req.symbol,
-            exchange=req.exchange,
-            sector=req.sector,
-            provider_code=req.provider_code,
+            instrument_id=price.instrument_id,
+            symbol=price.symbol,
+            exchange=price.exchange,
+            sector=price.sector,
+            provider_code=price.provider_code,
             side=req.side.value,
             order_type=req.order_type.value,
             quantity=req.quantity,
             limit_price=req.limit_price,
             stop_price=req.stop_price,
-            reference_price=req.reference_price,
+            reference_price=price.price,
             filled_quantity=Decimal("0"),
             avg_fill_price=None,
             status=PaperOrderStatus.CREATED.value,
@@ -372,7 +423,7 @@ class PaperTradingService:
 
         await self._emit_paper_event(
             EventType.PAPER_ORDER_CREATED,
-            req.provider_code,
+            price.provider_code,
             {"order_id": str(order.order_id), "symbol": order.symbol, "side": order.side},
         )
 
@@ -391,14 +442,14 @@ class PaperTradingService:
                 )
             await self._emit_paper_event(
                 EventType.PAPER_ORDER_REJECTED,
-                req.provider_code,
+                price.provider_code,
                 {"order_id": str(order.order_id), "reason": order.rejection_reason},
             )
             return self._to_order_resp(order)
 
         await self._emit_paper_event(
             EventType.PAPER_ORDER_APPROVED,
-            req.provider_code,
+            price.provider_code,
             {"order_id": str(order.order_id), "symbol": order.symbol},
         )
 
@@ -406,10 +457,10 @@ class PaperTradingService:
             side=req.side,
             order_type=req.order_type,
             quantity=req.quantity,
-            reference_price=req.reference_price,
+            reference_price=price.price,
             limit_price=req.limit_price,
             stop_price=req.stop_price,
-            available_fill_quantity=req.available_fill_quantity,
+            available_fill_quantity=available_fill_quantity,
             cost_config=cost_cfg,
         )
 
@@ -437,7 +488,7 @@ class PaperTradingService:
             await session.execute(
                 select(PaperPositionModel).where(
                     PaperPositionModel.account_id == acct.account_id,
-                    PaperPositionModel.symbol == req.symbol,
+                    PaperPositionModel.symbol == price.symbol,
                 )
             )
         ).scalar_one_or_none()
@@ -457,15 +508,15 @@ class PaperTradingService:
             if pos is None:
                 pos = PaperPositionModel(
                     account_id=acct.account_id,
-                    symbol=req.symbol,
-                    instrument_id=req.instrument_id,
-                    exchange=req.exchange,
-                    sector=req.sector,
+                    symbol=price.symbol,
+                    instrument_id=price.instrument_id,
+                    exchange=price.exchange,
+                    sector=price.sector,
                     quantity=fill_qty,
                     avg_entry_price=fill_price,
-                    last_reference_price=req.reference_price,
+                    last_reference_price=price.price,
                     realized_pnl=Decimal("0.0000"),
-                    unrealized_pnl=_q4((req.reference_price - fill_price) * fill_qty),
+                    unrealized_pnl=_q4((price.price - fill_price) * fill_qty),
                 )
                 session.add(pos)
             else:
@@ -477,8 +528,8 @@ class PaperTradingService:
                 )
                 pos.quantity = new_qty
                 pos.avg_entry_price = new_avg
-                pos.last_reference_price = req.reference_price
-                pos.unrealized_pnl = _q4((req.reference_price - new_avg) * new_qty)
+                pos.last_reference_price = price.price
+                pos.unrealized_pnl = _q4((price.price - new_avg) * new_qty)
             pos_after = pos.quantity
             entry_type = LedgerEntryType.BUY_FILL
         else:
@@ -488,8 +539,8 @@ class PaperTradingService:
             realized_pnl = _q4((fill_price - pos.avg_entry_price) * fill_qty - fees)
             pos.quantity = pos.quantity - fill_qty
             pos.realized_pnl = _q4(pos.realized_pnl + realized_pnl)
-            pos.last_reference_price = req.reference_price
-            pos.unrealized_pnl = _q4((req.reference_price - pos.avg_entry_price) * pos.quantity)
+            pos.last_reference_price = price.price
+            pos.unrealized_pnl = _q4((price.price - pos.avg_entry_price) * pos.quantity)
             pos_after = pos.quantity
             entry_type = LedgerEntryType.SELL_FILL
 
@@ -518,12 +569,12 @@ class PaperTradingService:
             trade_id=uuid4(),
             account_id=acct.account_id,
             order_id=order.order_id,
-            instrument_id=req.instrument_id,
-            symbol=req.symbol,
-            exchange=req.exchange,
+            instrument_id=price.instrument_id,
+            symbol=price.symbol,
+            exchange=price.exchange,
             side=req.side.value,
             quantity=fill_qty,
-            reference_price=req.reference_price,
+            reference_price=price.price,
             fill_price=fill_price,
             fees=fees,
             slippage=slippage,
@@ -540,11 +591,11 @@ class PaperTradingService:
             trade_id=trade.trade_id,
             idempotency_key=f"ledger-{order.idempotency_key}",
             entry_type=entry_type.value,
-            instrument_id=req.instrument_id,
-            symbol=req.symbol,
+            instrument_id=price.instrument_id,
+            symbol=price.symbol,
             side=req.side.value,
             quantity=fill_qty,
-            reference_price=req.reference_price,
+            reference_price=price.price,
             fill_price=fill_price,
             fees=fees,
             slippage=slippage,
@@ -568,17 +619,17 @@ class PaperTradingService:
 
         await self._emit_paper_event(
             EventType.PAPER_ORDER_FILLED,
-            req.provider_code,
+            price.provider_code,
             {"order_id": str(order.order_id), "symbol": order.symbol, "qty": str(fill_qty)},
         )
         await self._emit_paper_event(
             EventType.PAPER_POSITION_UPDATED,
-            req.provider_code,
+            price.provider_code,
             {"symbol": order.symbol, "position_after": str(pos_after)},
         )
         await self._emit_paper_event(
             EventType.PAPER_PORTFOLIO_UPDATED,
-            req.provider_code,
+            price.provider_code,
             {"symbol": order.symbol, "execution_model_version": cost_cfg.model_version},
         )
         return self._to_order_resp(order)
