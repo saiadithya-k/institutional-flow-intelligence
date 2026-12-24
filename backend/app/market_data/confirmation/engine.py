@@ -1,5 +1,6 @@
 """Deterministic MultiTimeframeConfirmationEngine for M2.3.5."""
 
+from collections import deque
 from datetime import datetime, timezone
 import time
 
@@ -93,6 +94,9 @@ def _compute_group_bias(
         reason_codes=[f"{grp.value}_{direction.value}"],
     )
 
+# Results kept per key for the history views.
+MAX_HISTORY = 200
+
 
 class MultiTimeframeConfirmationEngine:
     """Evaluates M2.3.4 scores across 1m..1d without duplicating scoring logic."""
@@ -106,7 +110,7 @@ class MultiTimeframeConfirmationEngine:
         self.session_validator = session_validator or IndianMarketSessionValidator()
         self.lifecycle = ConfirmationLifecycleTracker(self.config)
         self._latest: dict[tuple[str, str], MultiTimeframeConfirmationResult] = {}
-        self._history: list[MultiTimeframeConfirmationResult] = []
+        self._history: dict[tuple[str, str], deque[MultiTimeframeConfirmationResult]] = {}
         self.metrics = ConfirmationMetrics()
         self._total_latency_ms: float = 0.0
 
@@ -429,13 +433,17 @@ class MultiTimeframeConfirmationEngine:
             self.metrics.shared_confirmation_counts += 1
 
         self._latest[(provider_code, instrument_key)] = result
-        self._history.append(result)
+        self._add_history(result)
         return result
+
+    def _add_history(self, result: MultiTimeframeConfirmationResult) -> None:
+        key = (result.provider_code, result.provider_instrument_key)
+        self._history.setdefault(key, deque(maxlen=MAX_HISTORY)).append(result)
 
     def restore(self, result: MultiTimeframeConfirmationResult) -> None:
         """Load a saved latest confirmation and its lifecycle."""
         self._latest[(result.provider_code, result.provider_instrument_key)] = result
-        self._history.append(result)
+        self._add_history(result)
         state = ConfirmationLifecycleState(
             first_detected_at=result.first_detected_at,
             last_updated_at=result.last_updated_at,
@@ -459,5 +467,5 @@ class MultiTimeframeConfirmationEngine:
         ]
 
     def get_instrument_history(self, instrument_key: str) -> list[MultiTimeframeConfirmationResult]:
-        items = [r for r in self._history if r.provider_instrument_key == instrument_key]
+        items = [r for (_, key), results in self._history.items() if key == instrument_key for r in results]
         return sorted(items, key=lambda x: x.evaluation_cutoff)

@@ -19,6 +19,7 @@ from app.market_data.aggregation.schemas import CompanyFlowInput
 from app.market_data.aggregation.service import SectorMarketAggregationService
 from app.market_data.confirmation.service import MultiTimeframeConfirmationService
 from app.market_data.confirmation.timeframe_groups import SUPPORTED_TIMEFRAMES
+from app.market_data.flow.aggregation import BASELINE_TRADES
 from app.market_data.flow.analytics_service import OrderFlowAnalyticsService
 from app.market_data.flow.normalization import get_provider_trade_capability
 from app.market_data.flow.schemas import (
@@ -55,7 +56,6 @@ RUN_SESSION_KEY = "__run_session__"
 SYNTHETIC_FLAG = "is_synthetic_test"
 
 HISTORY_WINDOWS = 60
-BASELINE_TRADES = 500
 
 _ACCEPTED = (ValidationOutcome.ACCEPTED, ValidationOutcome.ACCEPTED_WITH_WARNINGS)
 _CLOSED_SESSIONS = (MarketSessionState.CLOSED, MarketSessionState.HOLIDAY)

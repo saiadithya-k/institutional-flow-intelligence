@@ -12,6 +12,9 @@ from app.market_data.confirmation.schemas import (
     ConfirmationLifecycleEntry,
 )
 
+# Latest status changes kept. Each result carries a copy, so this also limits what is saved.
+MAX_HISTORY_ENTRIES = 100
+
 
 class ConfirmationLifecycleState:
     """Mutable state record for a single deterministic confirmation_key."""
@@ -166,6 +169,7 @@ class ConfirmationLifecycleTracker:
                     reason=reason,
                 )
             )
+            del prev.history[:-MAX_HISTORY_ENTRIES]
         dur = max(0.0, (now_ts - prev.first_detected_at).total_seconds())
         return (
             target,

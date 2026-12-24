@@ -13,6 +13,9 @@ from app.market_data.providers.upstox.constants import IST_TIMEZONE
 from app.market_data.quality.enums import MarketSessionState
 from app.market_data.quality.session_validator import IndianMarketSessionValidator
 
+# Trades kept per instrument and timeframe for recomputing. The running totals cover every trade.
+MAX_HISTORY_TRADES = 10_000
+
 
 class CumulativeDeltaTracker:
     """Maintains independent CVD per instrument, timeframe, and reset policy."""
@@ -30,6 +33,7 @@ class CumulativeDeltaTracker:
         self._seen_order: deque[str] = deque(maxlen=max_seen_fingerprints)
         self._seen_set: set[str] = set()
         self._history: dict[tuple[str, str, str], list[TradeFlowClassificationResult]] = {}
+        self._trimmed: set[tuple[str, str, str]] = set()
 
     def _resolve_session_key(
         self,
@@ -82,6 +86,10 @@ class CumulativeDeltaTracker:
         hist.append(trade)
         if is_late:
             hist.sort(key=lambda t: t.source_timestamp)
+        if len(hist) >= MAX_HISTORY_TRADES * 2:
+            del hist[:-MAX_HISTORY_TRADES]
+            self._trimmed.add(hist_key)
+        if is_late and hist_key not in self._trimmed:
             return self.recompute(
                 provider_code=trade.provider_code,
                 instrument_key=trade.provider_instrument_key,
@@ -109,6 +117,10 @@ class CumulativeDeltaTracker:
                 timestamp_utc=trade.source_timestamp,
                 current_session_key=state.session_key,
             )
+            if is_late and state.session_key is not None and new_sess != state.session_key:
+                # It belongs to an earlier session, so today's running total stays the same.
+                state.trade_count += 1
+                return state.model_copy(), True
             if state.session_key is not None and new_sess is not None and new_sess != state.session_key:
                 state.cvd_volume = Decimal("0")
                 state.cvd_value = Decimal("0")
@@ -125,7 +137,7 @@ class CumulativeDeltaTracker:
         state.trade_count += 1
         if state.source_watermark is None or trade.source_timestamp > state.source_watermark:
             state.source_watermark = trade.source_timestamp
-        return state.model_copy(), False
+        return state.model_copy(), is_late
 
     def recompute(
         self,
@@ -137,8 +149,11 @@ class CumulativeDeltaTracker:
         reset_policy: CvdResetPolicy | None = None,
         segment: str = "NSE_EQ",
     ) -> CvdStateSchema:
-        """Deterministically recompute CVD from stored ordered history."""
+        """Recompute CVD from stored history, or return the running total if history was trimmed."""
         policy = reset_policy or self.default_reset_policy
+        current = self._states.get((provider_code, instrument_key, timeframe, policy))
+        if current is not None and (provider_code, instrument_key, timeframe) in self._trimmed:
+            return current.model_copy()
         hist = sorted(
             self._history.get((provider_code, instrument_key, timeframe), []),
             key=lambda t: t.source_timestamp,

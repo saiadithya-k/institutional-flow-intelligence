@@ -1,5 +1,6 @@
 """Deterministic FlowStrengthScoringEngine for M2.3.4."""
 
+from collections import deque
 import time
 
 from app.entitlements.enums import DataClassification
@@ -30,6 +31,9 @@ from app.market_data.flow_scoring.stability import ScoreStabilityTracker
 from app.market_data.institutional.enums import DetectorStatus
 from app.market_data.institutional.schemas import DetectionInputContract
 
+# Results kept per key for the history views.
+MAX_HISTORY = 200
+
 
 class FlowStrengthScoringEngine:
     """Computes independent buying, selling, intensity, confidence, and net bias scores."""
@@ -38,7 +42,7 @@ class FlowStrengthScoringEngine:
         self.config = config or FlowStrengthConfig()
         self.stability = ScoreStabilityTracker(self.config)
         self._latest_scores: dict[tuple[str, str, str], FlowStrengthScoreResult] = {}
-        self._history: list[FlowStrengthScoreResult] = []
+        self._history: dict[tuple[str, str, str], deque[FlowStrengthScoreResult]] = {}
         self.metrics = FlowStrengthMetrics()
         self._total_latency_ms: float = 0.0
 
@@ -264,14 +268,18 @@ class FlowStrengthScoringEngine:
 
         key = (agg.provider_code, agg.provider_instrument_key, agg.timeframe)
         self._latest_scores[key] = result
-        self._history.append(result)
+        self._add_history(result)
         return result
+
+    def _add_history(self, result: FlowStrengthScoreResult) -> None:
+        key = (result.provider_code, result.provider_instrument_key, result.timeframe)
+        self._history.setdefault(key, deque(maxlen=MAX_HISTORY)).append(result)
 
     def restore(self, result: FlowStrengthScoreResult) -> None:
         """Load a saved latest score, including the values later scores are compared with."""
         key = (result.provider_code, result.provider_instrument_key, result.timeframe)
         self._latest_scores[key] = result
-        self._history.append(result)
+        self._add_history(result)
         if result.smoothed_buying_strength is not None:
             self.stability._state[key] = {
                 "buying": result.smoothed_buying_strength,
@@ -295,8 +303,8 @@ class FlowStrengthScoringEngine:
     ) -> list[FlowStrengthScoreResult]:
         items = [
             s
-            for s in self._history
-            if s.provider_instrument_key == instrument_key
-            and (timeframe is None or s.timeframe == timeframe)
+            for (_, instrument, tf), results in self._history.items()
+            if instrument == instrument_key and (timeframe is None or tf == timeframe)
+            for s in results
         ]
         return sorted(items, key=lambda x: x.window_start)
