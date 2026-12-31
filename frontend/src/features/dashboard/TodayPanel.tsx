@@ -86,10 +86,10 @@ export const TodayPanel: React.FC = () => {
                   const incident = incidentByKey.get(s.instrument_key);
                   const side = incident?.direction ?? s.direction;
                   return (
-                    <li key={s.instrument_key} className="grid grid-cols-[90px_1fr_auto] items-center gap-4 py-2.5 text-[13px]">
+                    <li key={s.instrument_key} className="grid grid-cols-[76px_minmax(40px,1fr)_auto] items-center gap-3 sm:gap-4 py-2.5 text-[13px]">
                       <span className="font-semibold text-[#f5f2ef] truncate">{s.symbol}</span>
                       <PressureBar buying={s.buying_score} selling={s.selling_score} />
-                      <span className="text-right w-36" style={{ color: incident ? directionColor(side) : "#8c857e" }}>
+                      <span className="text-right sm:w-36" style={{ color: incident ? directionColor(side) : "#8c857e" }}>
                         {incident ? `${directionText(side)}, ${sentence(incident.lifecycle_state).toLowerCase()}` : "Quiet"}
                       </span>
                     </li>

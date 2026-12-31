@@ -88,13 +88,15 @@ export const FundamentalsPage: React.FC = () => {
   });
 
   const parsedCompanies = parseListResponse(companiesQ.data);
+  const secRows = Array.isArray(secQ.data?.items) ? secQ.data.items : [];
+  const rows = [...parsedCompanies.items, ...secRows];
   const llmAvailable = Boolean(llmQ.data?.available);
 
   return (
     <div className="space-y-5">
       <SectionHeader
-        title="Fundamental Intelligence & SEC EDGAR"
-        subtitle="Deterministic XBRL/filing facts, local zero-cost AI gateway health & company coverage"
+        title="Fundamentals and SEC filings"
+        subtitle="Which companies have reported figures loaded. Open Stock Intelligence to see them judged."
         action={<Badge tone="positive">{healthQ.data?.status ?? "checking"}</Badge>}
       />
 
@@ -113,11 +115,11 @@ export const FundamentalsPage: React.FC = () => {
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <MetricCard label="Module Version" value={healthQ.data?.version ?? "—"} icon={<Landmark className="w-4 h-4" />} loading={healthQ.isLoading} />
-        <MetricCard label="Fundamental Companies" value={parsedCompanies.items.length} tone={parsedCompanies.items.length ? "positive" : "warning"} loading={companiesQ.isLoading} />
-        <MetricCard label="SEC EDGAR Issuers" value={secQ.data?.total ?? 0} tone={secQ.data?.total ? "cyan" : "warning"} loading={secQ.isLoading} />
+        <MetricCard label="Manual company records" value={parsedCompanies.items.length} tone={parsedCompanies.items.length ? "positive" : "warning"} loading={companiesQ.isLoading} />
+        <MetricCard label="Companies with SEC data" value={secQ.data?.total ?? 0} tone={secQ.data?.total ? "cyan" : "warning"} loading={secQ.isLoading} />
         <MetricCard
-          label="Local LLM Gateway"
-          value={llmQ.data ? (llmAvailable ? "ONLINE" : "OLLAMA OFFLINE") : "—"}
+          label="Local AI (optional)"
+          value={llmQ.data ? (llmAvailable ? "On" : "Off") : "—"}
           subtext={llmQ.data?.model_name ? `${llmQ.data.provider_code ?? "ollama"} · ${llmQ.data.model_name}` : undefined}
           tone={llmAvailable ? "positive" : "warning"}
           loading={llmQ.isLoading}
@@ -126,15 +128,16 @@ export const FundamentalsPage: React.FC = () => {
 
       <DataTable
         columns={[
-          { key: "sym", header: "Company / Symbol", render: (r) => <span className="font-mono text-[#f19b65]">{String(r.symbol ?? r.company_name ?? "—")}</span> },
-          { key: "sec", header: "Sector", render: (r) => <span>{String(r.sector ?? "—")}</span> },
+          { key: "sym", header: "Company / Symbol", render: (r) => <span className="font-mono text-[#f19b65]">{String(r.company_name ?? r.symbol ?? "—")}</span> },
+          { key: "sec", header: "Sector", render: (r) => <span>{String(r.sector ?? r.sic_description ?? "—")}</span> },
+          { key: "src", header: "Source", render: (r) => <span>{r.cik ? `SEC, CIK ${String(r.cik)}` : "Manual record"}</span> },
         ]}
-        rows={parsedCompanies.items}
-        rowKey={(r, idx) => String(r.id ?? r.symbol ?? `company-${idx}`)}
-        loading={companiesQ.isLoading}
+        rows={rows}
+        rowKey={(r, idx) => String(r.id ?? r.cik ?? r.symbol ?? `company-${idx}`)}
+        loading={companiesQ.isLoading || secQ.isLoading}
         emptyKind="zero"
-        emptyTitle="0 Fundamental Company Records Persisted"
-        emptyDescription="Deterministic financial calculators are armed (v3.2.0); ingest filings via SEC EDGAR sync or fundamental loader to browse company facts."
+        emptyTitle="No company figures loaded yet"
+        emptyDescription="Set SEC_EDGAR_ENABLED=true with your contact email in .env. Figures for the US stocks in the list then load once a day."
       />
     </div>
   );
@@ -165,9 +168,9 @@ export const EvidencePage: React.FC = () => {
   return (
     <div className="space-y-5">
       <SectionHeader
-        title="Evidence Provenance & 13F Disclosures"
-        subtitle="Document hash provenance, extraction diagnostics & institutional ownership managers"
-        action={<Badge tone={hasAnyError ? "negative" : "cyan"}>{hasAnyError ? "Endpoint Error" : "Provenance Verified"}</Badge>}
+        title="Evidence and 13F managers"
+        subtitle="Filing documents that were read, and the fund managers who report holdings to the SEC"
+        action={hasAnyError ? <Badge tone="negative">Endpoint Error</Badge> : undefined}
       />
 
       {hasAnyError && (

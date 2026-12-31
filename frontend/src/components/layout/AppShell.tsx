@@ -348,17 +348,17 @@ export const AppShell: React.FC = () => {
 
         {/* Main Workspace Column */}
         <div className="flex-1 min-w-0 flex flex-col bg-[#0b0a09]">
-          <header className="h-[68px] px-6 border-b border-white/[0.05] flex items-center justify-between gap-3 shrink-0">
+          <header className="h-[68px] px-3 sm:px-6 border-b border-white/[0.05] flex items-center justify-between gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="flex-1 min-w-[200px] max-w-[340px] 2xl:max-w-[420px] h-10 px-4 rounded-xl bg-[#141210] border border-[#26201a] hover:border-[#3d3126] flex items-center justify-between text-xs text-[#857e76] transition-colors"
+              className="flex-1 min-w-0 sm:min-w-[200px] max-w-[340px] 2xl:max-w-[420px] h-10 px-4 rounded-xl bg-[#141210] border border-[#26201a] hover:border-[#3d3126] flex items-center justify-between text-xs text-[#857e76] transition-colors"
             >
               <span className="flex items-center gap-2.5 truncate">
                 <Search className="w-3.5 h-3.5 text-[#857e76] shrink-0" />
                 <span className="truncate">Search modules, instruments, or endpoints...</span>
               </span>
-              <kbd className="px-2 py-0.5 rounded-md bg-[#201c19] text-[10px] text-[#d6cfc7] border border-[#2e261f] font-mono shrink-0 ml-2">
+              <kbd className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-[#201c19] text-[10px] text-[#d6cfc7] border border-[#2e261f] font-mono shrink-0 ml-2">
                 ⌘ + Space
               </kbd>
             </button>

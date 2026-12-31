@@ -1,5 +1,7 @@
 # Institutional Activity Surveillance — Architecture Specification
 
+> **Changed in M3.9:** surveillance now covers only watchlist stocks, not the whole market, and each result carries an evidence report. Where this page says otherwise, [M3.9](m3-9-institutional-terminal.md) applies.
+
 ## 1. Design Principles & Non-Invasive Guarantees
 
 1. **Strictly Additive**: Zero edits to the 7 deterministic detectors (`InstitutionalActivityEngine`), `FlowStrengthScoringService`, `MultiTimeframeConfirmationService`, `SectorMarketAggregationService`, `LeaderboardRankingService`, `InstitutionalFlowSignalService`, provider adapters, Flow Canvas, Order Blocks, MarketTicker, or Alembic revisions `0001`–`0026`.

@@ -8,6 +8,9 @@ IFI is a private research platform that looks for signs of large, institutional 
 
 - **Trade pipeline:** each trade is checked, classified as buyer- or seller-started, saved, and added to 1m, 5m, 15m, 1h, 4h and 1d windows. When a window closes, IFI looks for unusual activity, scores it, compares timeframes, sectors and markets, ranks instruments and creates signals.
 - **Paper trading and risk checks:** simulated orders use only prices the server saved itself, at most 15 minutes old.
+- **Institutional Activity:** watches only the stocks on your watchlists for unusual buying or selling. Each alert moves from Detected to Validating, Confirmed, Active and Resolved, and shows its evidence, what was measured, what is only inferred, and what is missing. Alerts appear only in the app.
+- **Stock Intelligence:** nine specialists judge the stored evidence for each watchlist stock. A Jury weighs them and shows conflicts, red flags, and what changed since the last report.
+- **Validation Lab:** tests strategies, the IFI detector and two experiments (price prediction and a learning agent) on data they have not seen, with costs, and says why something failed. It never places an order.
 - **Backtesting and replay** of saved data.
 - **Company fundamentals, filings, exchange rates and economic data.**
 - **Dashboard** with login and roles.
@@ -136,6 +139,16 @@ The terms are for personal use, so Binance candles and trades are shown only to 
 
 Set `SEC_EDGAR_ENABLED=true`, and set `SEC_EDGAR_USER_AGENT` (a name for your app) and `SEC_EDGAR_CONTACT_EMAIL`. The SEC receives both with each request. IFI then loads new filings of the US stocks in its list once a day.
 
+Reported figures (needed by Stock Intelligence) load after a company files a new 10-K or 10-Q. The first load covers the US stocks in the list.
+
+## Stock Intelligence and the Validation Lab
+
+Stock Intelligence needs stocks on a watchlist and company filings (see above). Each report is refreshed once a day, or when you press **Judge again**. A specialist without evidence gives no opinion, and with too little evidence the Jury gives no verdict. Indian stocks have no figures yet, because no connected source provides them.
+
+The verdicts come from fixed rules, so no AI is needed. **Add AI summary** is optional: it uses [Ollama](https://ollama.com/) on your own computer (`ollama pull llama3.2:3b`), costs nothing, and cannot change the verdict.
+
+The Validation Lab needs at least 120 saved candles for a stock. Binance candles load when the Binance feed is on.
+
 ## Exchange rates
 
 Set `FRANKFURTER_ENABLED=true` to load daily reference rates from [Frankfurter](https://frankfurter.dev/). The first start loads one year; after that IFI looks for new rates every six hours.
@@ -164,6 +177,9 @@ cd frontend && npx vitest run && npm run build
 | `backend/app/market_data/live/` | Live trade feeds |
 | `backend/app/market_data/` | Providers, windows, scores, leaderboards, signals |
 | `backend/app/paper_trading/`, `risk/`, `backtesting/` | Simulated trading |
+| `backend/app/surveillance/` | Watchlist activity, evidence and alerts |
+| `backend/app/intelligence/` | Specialists, Jury and report history |
+| `backend/app/research/` | Validation Lab |
 | `backend/app/entitlements/` | Which data source may be used for what |
 | `backend/app/security/` | Login and roles |
 | `backend/alembic/versions/` | Database changes |
@@ -173,6 +189,9 @@ cd frontend && npx vitest run && npm run build
 API documentation is at <http://localhost:8000/docs> while the backend runs outside production mode.
 
 ## Known limits
+
+- The new features were tested with simulated trades and test filings, not with live market data. [M3.9 status](docs/m3-9-institutional-terminal.md) lists what was checked.
+- Institutional activity is inferred from trades. No source here says who traded.
 
 - Speed in a test with 25 instruments was about 140 trades per second on one PC. A very busy crypto pair can go above that for a while; trades then wait in Redis and are processed later.
 - Waiting paper orders and position values are checked every 30 seconds, so a price that is reached only briefly in between can be missed. Waiting orders do not expire.

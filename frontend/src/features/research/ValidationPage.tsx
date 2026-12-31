@@ -314,12 +314,12 @@ export const ValidationPage: React.FC = () => {
           <p className="text-[13px] text-[#9c948c] mt-0.5">Checks whether a strategy or signal really worked, or was only lucky.</p>
         </div>
         {options.length > 0 && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <select
               aria-label="Stock and timeframe"
               value={key}
               onChange={(e) => setChoice(e.target.value)}
-              className="h-9 px-3 rounded-xl bg-[#141210] border border-white/[0.1] text-[13px] text-[#f5f2ef] focus:outline-none focus:border-[#e07b42]"
+              className="h-9 px-3 min-w-0 flex-1 rounded-xl bg-[#141210] border border-white/[0.1] text-[13px] text-[#f5f2ef] focus:outline-none focus:border-[#e07b42]"
             >
               {options.map((o) => (
                 <option key={keyOf(o)} value={keyOf(o)}>{o.symbol} · {o.timeframe} · {o.bars.toLocaleString()} bars</option>

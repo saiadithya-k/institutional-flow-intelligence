@@ -205,7 +205,7 @@ def build_evidence_detail(
             if d.detector_name == "price_flow_divergence":
                 why.append("The price did not follow the flow: price and trades point in different directions.")
             elif d.observed_metric is not None and d.baseline_metric is not None:
-                why.append(f"The detector for {text} measured {d.observed_metric:.2f} against a normal level of {d.baseline_metric:.2f}.")
+                why.append(f"The detector for {text} measured {d.observed_metric:,.2f} against a normal level of {d.baseline_metric:,.2f}.")
             else:
                 why.append(f"The detector for {text} was triggered.")
         if agreeing:

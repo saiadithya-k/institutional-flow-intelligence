@@ -230,7 +230,7 @@ describe("Overview", () => {
       }],
     ]);
     const activity = await screen.findByRole("region", { name: "Activity in your watchlist" });
-    expect(await within(activity).findByText("Selling, confirmed")).toBeInTheDocument();
+    expect(await screen.findByText("Selling, confirmed")).toBeInTheDocument();
     expect(within(activity).queryByText("TCS")).not.toBeInTheDocument();
     const verdicts = screen.getByRole("region", { name: "Jury verdicts" });
     expect(await within(verdicts).findByText("Favourable")).toBeInTheDocument();

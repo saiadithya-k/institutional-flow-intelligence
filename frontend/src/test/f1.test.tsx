@@ -587,7 +587,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
     for (const [path, heading] of [
       ["/multi-timeframe", /Multi-Timeframe & Signal Analysis/i],
       ["/regimes", /Market Regime Intelligence/i],
-      ["/fundamentals", /Fundamental Intelligence & SEC EDGAR/i],
+      ["/fundamentals", /Fundamentals and SEC filings/i],
       ["/providers", /Data Providers & Entitlement Control/i],
       ["/admin", /Security & Administration/i],
     ] as const) {
