@@ -135,6 +135,12 @@ class BacktestingService:
             )
         ).scalar_one_or_none()
         if existing is not None:
+            if existing.owner_user_id != owner_user_id:
+                raise IFIException(
+                    status_code=409,
+                    error_code="IDEMPOTENCY_KEY_IN_USE",
+                    message="This idempotency key is already in use. Choose another one.",
+                )
             return self._run_model_to_summary(existing)
 
         if req.config is not None:

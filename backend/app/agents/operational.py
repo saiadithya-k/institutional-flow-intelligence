@@ -18,6 +18,18 @@ from app.events_backbone.schemas import StandardEventEnvelope
 from app.events_backbone.service import EventBackboneService
 
 
+CURRENT_SCORE_SECONDS = 3600
+
+
+def _shared_scores(flow_scoring_service: Any) -> list[Any]:
+    """Latest flow scores, without the owner's personal-only data."""
+    return [
+        s
+        for s in flow_scoring_service.engine.list_latest_scores()
+        if s.data_classification != DataClassification.PERSONAL_RESTRICTED
+    ]
+
+
 class BaseOperationalAgent(BaseAgent):
     """Base class for operational IFI agents with policy enforcement, metrics, and events."""
 
@@ -137,6 +149,8 @@ class BaseOperationalAgent(BaseAgent):
             self.runtime_metrics.last_successful_execution_at = ended_at
             self.runtime_metrics.last_duration_ms = dur
             self.runtime_metrics.last_error = None
+            self.runtime_metrics.last_output = outputs
+            self.runtime_metrics.last_warnings = warnings
             await self._audit("agent.execute", "success", {"execution_id": str(inp.execution_id)}, inp.correlation_id)
             await self._emit(
                 event_type=EventType.AGENT_EXECUTION_COMPLETED,
@@ -192,16 +206,24 @@ class BaseOperationalAgent(BaseAgent):
 class MarketDataAgent(BaseOperationalAgent):
     """Monitors market-data ingestion readiness across configured providers."""
 
-    def __init__(self, *, provider_registry: Any = None, **kwargs: Any) -> None:
+    def __init__(self, *, provider_registry: Any = None, flow_scoring_service: Any = None, **kwargs: Any) -> None:
         super().__init__(
             config=AgentConfig(agent_id="ifi-market-data-agent", role=AgentRole.MARKET_DATA),
             **kwargs,
         )
         self.provider_registry = provider_registry
+        self.flow_scoring = flow_scoring_service
 
     async def _execute_impl(self, inp: AgentExecutionInput) -> tuple[dict[str, Any], list[str]]:
         providers = [p.provider_code for p in self.provider_registry.list_capabilities()] if self.provider_registry else []
-        return {"registered_providers": providers, "market": inp.market}, []
+        out: dict[str, Any] = {"registered_providers": providers, "market": inp.market}
+        if self.flow_scoring is None:
+            return out, []
+        scores = _shared_scores(self.flow_scoring)
+        newest = max((s.window_end for s in scores), default=None)
+        out["instruments_with_flow_data"] = len({(s.provider_code, s.provider_instrument_key) for s in scores})
+        out["newest_window_end"] = newest.isoformat() if newest else None
+        return out, [] if scores else ["No individual trades have been processed yet. Live feeds may be off."]
 
 
 class DataQualityAgent(BaseOperationalAgent):
@@ -215,6 +237,8 @@ class DataQualityAgent(BaseOperationalAgent):
         self.quality_engine = quality_engine
 
     async def _execute_impl(self, inp: AgentExecutionInput) -> tuple[dict[str, Any], list[str]]:
+        if "staleness_seconds" not in inp.payload and self.quality_engine is not None:
+            return self._report_engine_quality()
         stale_sec = float(inp.payload.get("staleness_seconds", 0.0))
         warnings: list[str] = []
         if stale_sec > 300.0:
@@ -229,19 +253,45 @@ class DataQualityAgent(BaseOperationalAgent):
         return {"staleness_seconds": stale_sec, "quality_ok": len(warnings) == 0}, warnings
 
 
+    def _report_engine_quality(self) -> tuple[dict[str, Any], list[str]]:
+        """Summarize what the quality engine really saw. With no data there is no verdict."""
+        m = self.quality_engine.get_overview()
+        out = {
+            "observations_checked": m.total_received,
+            "rejected": m.rejected,
+            "duplicates": m.duplicate,
+            "stale": m.stale_observations,
+            "quality_score": m.overall_quality_score if m.total_received else None,
+            "quality_ok": (m.rejected / m.total_received < 0.05) if m.total_received else None,
+        }
+        if not m.total_received:
+            return out, ["No market data has been checked since the start, so quality is unknown."]
+        if not out["quality_ok"]:
+            return out, [f"{m.rejected} of {m.total_received} observations were rejected."]
+        return out, []
+
+
 class ProviderHealthAgent(BaseOperationalAgent):
     """Checks provider registry availability without bypassing entitlement boundaries."""
 
-    def __init__(self, *, provider_registry: Any = None, **kwargs: Any) -> None:
+    def __init__(self, *, provider_registry: Any = None, monitoring_service: Any = None, **kwargs: Any) -> None:
         super().__init__(
             config=AgentConfig(agent_id="ifi-provider-health-agent", role=AgentRole.PROVIDER_HEALTH),
             **kwargs,
         )
         self.provider_registry = provider_registry
+        self.monitoring = monitoring_service
 
     async def _execute_impl(self, inp: AgentExecutionInput) -> tuple[dict[str, Any], list[str]]:
         count = len(self.provider_registry.list_capabilities()) if self.provider_registry else 0
-        return {"providers_checked": count, "target_provider": inp.provider_code}, []
+        out: dict[str, Any] = {"providers_checked": count, "target_provider": inp.provider_code}
+        if self.monitoring is None:
+            return out, []
+        snaps = self.monitoring.list_providers()
+        out["available"] = sorted(s.provider_code for s in snaps if s.available and not s.is_stale)
+        out["stale"] = sorted(s.provider_code for s in snaps if s.is_stale)
+        out["unavailable"] = sorted(s.provider_code for s in snaps if not s.available)
+        return out, [f"{code} data is stale." for code in out["stale"]]
 
 
 class InstitutionalFlowAgent(BaseOperationalAgent):
@@ -264,16 +314,15 @@ class InstitutionalFlowAgent(BaseOperationalAgent):
         self.confirmation = confirmation_service
         self.aggregation = aggregation_service
         self.leaderboard = leaderboard_service
+        self._reported = RecentKeys()
 
     async def _execute_impl(self, inp: AgentExecutionInput) -> tuple[dict[str, Any], list[str]]:
         # Never fabricates institutional identity or alters M2.3 formulas; reads/coordinates existing services.
+        if "buying_strength" not in inp.payload and self.flow_scoring is not None:
+            return await self._review_latest_scores(inp)
         buying = float(inp.payload.get("buying_strength", 0.0))
         selling = float(inp.payload.get("selling_strength", 0.0))
-        pattern = "BALANCED"
-        if buying >= 70.0 and buying - selling >= 20.0:
-            pattern = "INFERRED_ACCUMULATION_CANDIDATE"
-        elif selling >= 70.0 and selling - buying >= 20.0:
-            pattern = "INFERRED_DISTRIBUTION_CANDIDATE"
+        pattern = self._pattern(buying, selling)
 
         is_personal = inp.access_scope == DataAccessScope.PERSONAL
         await self._emit(
@@ -297,6 +346,55 @@ class InstitutionalFlowAgent(BaseOperationalAgent):
             "inferred_pattern": pattern,
             "note": "Inferred flow pattern from validated M2.3 metrics (not confirmed institutional identity).",
         }, []
+
+
+    @staticmethod
+    def _pattern(buying: float, selling: float) -> str:
+        if buying >= 70.0 and buying - selling >= 20.0:
+            return "INFERRED_ACCUMULATION_CANDIDATE"
+        if selling >= 70.0 and selling - buying >= 20.0:
+            return "INFERRED_DISTRIBUTION_CANDIDATE"
+        return "BALANCED"
+
+    async def _review_latest_scores(self, inp: AgentExecutionInput) -> tuple[dict[str, Any], list[str]]:
+        """Look at the newest score of every instrument, and report each new pattern once."""
+        now = datetime.now(timezone.utc)
+        scores = _shared_scores(self.flow_scoring)
+        current = [s for s in scores if (now - s.window_end).total_seconds() <= CURRENT_SCORE_SECONDS]
+        found: list[dict[str, Any]] = []
+        for s in current:
+            pattern = self._pattern(s.buying_strength, s.selling_strength)
+            if pattern == "BALANCED":
+                continue
+            found.append({"instrument": s.provider_instrument_key, "timeframe": s.timeframe, "pattern": pattern})
+            key = f"{s.provider_code}:{s.provider_instrument_key}:{s.timeframe}:{s.window_end.isoformat()}:{pattern}"
+            if key in self._reported:
+                continue
+            self._reported.add(key)
+            await self._emit(
+                event_type=EventType.INSTITUTIONAL_ACCUM_DIST_DETECTED,
+                inp=inp.model_copy(
+                    update={
+                        "provider_code": s.provider_code,
+                        "market": s.market,
+                        "data_classification": s.data_classification,
+                    }
+                ),
+                idem_suffix=key,
+                payload={"pattern": pattern, "instrument": s.provider_instrument_key, "timeframe": s.timeframe},
+                is_personal=False,
+            )
+        warnings = []
+        if not scores:
+            warnings.append("There are no flow scores yet, so there is nothing to review.")
+        elif not current:
+            warnings.append("All flow scores are old. No current activity can be reported.")
+        return {
+            "scores_reviewed": len(scores),
+            "current_scores": len(current),
+            "patterns": found[:50],
+            "note": "Inferred flow pattern from validated M2.3 metrics (not confirmed institutional identity).",
+        }, warnings
 
 
 class RecoveryDiagnosticsAgent(BaseOperationalAgent):

@@ -77,6 +77,7 @@ class AgentAndWorkerRuntimeBootstrap:
         agents: list[BaseOperationalAgent] = [
             MarketDataAgent(
                 provider_registry=provider_registry,
+                flow_scoring_service=flow_scoring_service,
                 policy_service=policy_service,
                 event_backbone=event_backbone,
             ),
@@ -87,6 +88,7 @@ class AgentAndWorkerRuntimeBootstrap:
             ),
             ProviderHealthAgent(
                 provider_registry=provider_registry,
+                monitoring_service=monitoring_service,
                 policy_service=policy_service,
                 event_backbone=event_backbone,
             ),

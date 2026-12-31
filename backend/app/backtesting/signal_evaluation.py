@@ -76,22 +76,24 @@ def evaluate_institutional_signals(
                 if hit:
                     hits += 1
 
-            # Find latest regime at or before sig_ts
+            # The regime known when the signal came: only bars that had already closed count.
             reg_label = "INSUFFICIENT_DATA"
             for b in reversed(bars[: entry_idx + 1]):
                 key = (sym, _utc(b.close_time))
-                if key in regimes_by_symbol_ts:
+                if key[1] <= sig_ts and key in regimes_by_symbol_ts:
                     reg_label = regimes_by_symbol_ts[key]
                     break
 
             bucket = _strength_bucket(sig.strength_score)
-            b_rec = bucket_stats.setdefault(bucket, {"count": 0, "hits": 0})
+            b_rec = bucket_stats.setdefault(bucket, {"count": 0, "evaluated": 0, "hits": 0})
             b_rec["count"] += 1
+            b_rec["evaluated"] += hit is not None
             if hit:
                 b_rec["hits"] += 1
 
-            r_rec = regime_stats.setdefault(reg_label, {"count": 0, "hits": 0})
+            r_rec = regime_stats.setdefault(reg_label, {"count": 0, "evaluated": 0, "hits": 0})
             r_rec["count"] += 1
+            r_rec["evaluated"] += hit is not None
             if hit:
                 r_rec["hits"] += 1
 
@@ -116,9 +118,9 @@ def evaluate_institutional_signals(
     fp_rate = round(1.0 - dir_acc, 4) if dir_acc is not None else None
 
     for rec in bucket_stats.values():
-        rec["hit_rate"] = round(rec["hits"] / rec["count"], 4) if rec["count"] > 0 else None
+        rec["hit_rate"] = round(rec["hits"] / rec["evaluated"], 4) if rec["evaluated"] > 0 else None
     for rec in regime_stats.values():
-        rec["hit_rate"] = round(rec["hits"] / rec["count"], 4) if rec["count"] > 0 else None
+        rec["hit_rate"] = round(rec["hits"] / rec["evaluated"], 4) if rec["evaluated"] > 0 else None
 
     summary = SignalEvaluationSummary(
         total_signals=len(eval_rows),

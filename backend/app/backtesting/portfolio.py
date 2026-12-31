@@ -21,6 +21,7 @@ class BacktestPosition:
     entry_bar_index: int = 0
     entry_timestamp: datetime | None = None
     regime_at_entry: str = "INSUFFICIENT_DATA"
+    entry_fees: Decimal = Decimal("0")  # Not yet charged to a closed trade.
 
 
 @dataclass
@@ -91,11 +92,13 @@ class BacktestPortfolio:
                     entry_bar_index=bar_index,
                     entry_timestamp=timestamp,
                     regime_at_entry=regime,
+                    entry_fees=fees,
                 )
             else:
                 new_qty = pos.quantity + quantity
                 pos.avg_entry_price = ((pos.quantity * pos.avg_entry_price) + (quantity * fill_price)) / new_qty
                 pos.quantity = new_qty
+                pos.entry_fees += fees
             return realized, holding_bars, entry_regime
 
         # SELL
@@ -105,7 +108,10 @@ class BacktestPortfolio:
         self.cash = _q4(self.cash + proceeds)
         self.total_fees = _q4(self.total_fees + fees)
         self.total_slippage = _q4(self.total_slippage + slippage)
-        realized = _q4((fill_price - pos.avg_entry_price) * quantity - fees)
+        # The profit of a trade includes the fees of both sides, so a trade that only covers its price is a loss.
+        entry_fees = pos.entry_fees * quantity / pos.quantity
+        pos.entry_fees -= entry_fees
+        realized = _q4((fill_price - pos.avg_entry_price) * quantity - fees - entry_fees)
         self.realized_pnl = _q4(self.realized_pnl + realized)
         holding_bars = max(0, bar_index - pos.entry_bar_index)
         entry_regime = pos.regime_at_entry
