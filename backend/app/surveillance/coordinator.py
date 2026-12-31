@@ -13,7 +13,7 @@ from app.surveillance.enums import (
     ProvenanceKind,
     SurveillanceDirection,
 )
-from app.surveillance.lifecycle import AlertLifecycleManager
+from app.surveillance.lifecycle import OPEN_ALERT_STATES, AlertLifecycleManager
 from app.surveillance.policy_engine import AlertPolicyEngine
 from app.surveillance.schemas import (
     SurveillanceAlertSchema,
@@ -57,12 +57,25 @@ class SurveillanceCoordinator:
         owner_user_id: UUID,
         prefs: SurveillancePreferenceSchema,
         requested_scope: DataAccessScope = DataAccessScope.TEAM,
-        max_instruments: int = 200,
+        max_instruments: int = 1000,
     ) -> tuple[list[SurveillanceAlertSchema], list[SurveillanceFeedItemSchema]]:
         """Execute an idempotent bounded-concurrency surveillance cycle for a single user scope."""
         now = datetime.now(timezone.utc)
         owner_scope_key = str(owner_user_id)
         watchlist_keys = self.watchlists.get_priority_instrument_keys(owner_user_id=owner_user_id)
+        alerts_changed: list[SurveillanceAlertSchema] = []
+        feed_events: list[SurveillanceFeedItemSchema] = []
+        gone = self.universe.forget_unwatched(owner_scope_key, watchlist_keys)
+        open_unwatched = {
+            a.instrument_key
+            for a in self.lifecycle.list_alerts(owner_user_id=owner_user_id)
+            if a.lifecycle_state in OPEN_ALERT_STATES and a.instrument_key not in watchlist_keys
+        }
+        for alert in self.lifecycle.resolve_unwatched(
+            owner_user_id=owner_user_id, instrument_keys=[*gone, *open_unwatched], now=now
+        ):
+            alerts_changed.append(alert)
+            feed_events.append(self._resolved_event(alert, now))
         ordered_keys = self.universe.discover_eligible_instruments(
             scope=requested_scope,
             watchlist_keys=watchlist_keys,
@@ -79,14 +92,14 @@ class SurveillanceCoordinator:
                     watchlist_priority=inst_key in watchlist_keys,
                     previous_activity_score=prev_score,
                     previous_persistence=prev_persist,
+                    previous_as_of=prev_state.data_provenance.source_watermark if prev_state else None,
+                    previous_direction=prev_state.direction if prev_state else None,
                     now_ts=now,
                 )
                 return sig, inst_key
 
         results = await asyncio.gather(*(_eval_one(k) for k in ordered_keys), return_exceptions=True)
-
-        alerts_changed: list[SurveillanceAlertSchema] = []
-        feed_events: list[SurveillanceFeedItemSchema] = []
+        self.last_error = None
 
         for item in results:
             if isinstance(item, Exception):
@@ -100,6 +113,10 @@ class SurveillanceCoordinator:
             if not self.universe.is_duplicate_evaluation(owner_scope_key, signal):
                 matches = self.policy_engine.evaluate(signal=signal, prefs=prefs)
                 for match in matches:
+                    if match.policy.category == PolicyCategory.WATCHLIST_STOCK_ACTIVITY and self._has_specific_alert(
+                        owner_user_id, signal
+                    ):
+                        continue
                     alert, _, newly_active = self.lifecycle.process_match(
                         owner_user_id=owner_user_id,
                         signal=signal,
@@ -119,43 +136,48 @@ class SurveillanceCoordinator:
                 )
                 for res_alert, _ in resolved_pairs:
                     alerts_changed.append(res_alert)
-                    feed_events.append(
-                        SurveillanceFeedItemSchema(
-                            event_id=f"res:{res_alert.alert_id}:{now.timestamp()}",
-                            timestamp=now,
-                            kind=FeedEventKind.RESOLVED_ACTIVITY,
-                            symbol=res_alert.symbol,
-                            exchange=res_alert.exchange,
-                            instrument_key=res_alert.instrument_key,
-                            direction=res_alert.direction,
-                            headline=f"{res_alert.symbol} ({res_alert.exchange}) activity resolved",
-                            summary=res_alert.resolution_reason or "Flow activity subsided.",
-                            activity_score=signal.activity_score,
-                            evidence_confidence=signal.evidence_confidence,
-                            watchlist_priority=signal.watchlist_priority,
-                            provenance_kind=signal.data_provenance.kind,
-                            alert_id=res_alert.alert_id,
-                            lifecycle_state=AlertLifecycleState.RESOLVED,
-                        )
-                    )
+                    feed_events.append(self._resolved_event(res_alert, now))
 
             active_count = sum(
                 1
                 for a in self.lifecycle.list_alerts(owner_user_id=owner_user_id)
                 if a.instrument_key == signal.instrument_key
-                and a.lifecycle_state
-                in (
-                    AlertLifecycleState.DETECTED,
-                    AlertLifecycleState.VALIDATING,
-                    AlertLifecycleState.CONFIRMED,
-                    AlertLifecycleState.ACTIVE,
-                )
+                and a.lifecycle_state in OPEN_ALERT_STATES
             )
             self.universe.record_state(owner_scope_key, signal, active_alert_count=active_count)
 
         self.cycles_completed += 1
         self.last_processed_at = now
         return alerts_changed, feed_events
+
+    def _has_specific_alert(self, owner_user_id: UUID, signal: ValidatedStockSignal) -> bool:
+        return any(
+            a.instrument_key == signal.instrument_key
+            and a.direction == signal.direction
+            and a.category != PolicyCategory.WATCHLIST_STOCK_ACTIVITY
+            and a.lifecycle_state in OPEN_ALERT_STATES
+            for a in self.lifecycle.list_alerts(owner_user_id=owner_user_id)
+        )
+
+    @staticmethod
+    def _resolved_event(alert: SurveillanceAlertSchema, now: datetime) -> SurveillanceFeedItemSchema:
+        return SurveillanceFeedItemSchema(
+            event_id=f"res:{alert.alert_id}:{now.timestamp()}",
+            timestamp=now,
+            kind=FeedEventKind.RESOLVED_ACTIVITY,
+            symbol=alert.symbol,
+            exchange=alert.exchange,
+            instrument_key=alert.instrument_key,
+            direction=alert.direction,
+            headline=f"{alert.symbol} ({alert.exchange}) activity resolved",
+            summary=alert.resolution_reason or "Flow activity subsided.",
+            activity_score=alert.activity_score,
+            evidence_confidence=alert.evidence_confidence,
+            watchlist_priority=alert.watchlist_priority,
+            provenance_kind=alert.provenance_kind,
+            alert_id=alert.alert_id,
+            lifecycle_state=AlertLifecycleState.RESOLVED,
+        )
 
     @staticmethod
     def _feed_from_alert(alert: SurveillanceAlertSchema) -> SurveillanceFeedItemSchema:
@@ -170,6 +192,8 @@ class SurveillanceCoordinator:
             kind = FeedEventKind.PERSISTENT_SIGNAL
         elif alert.category == PolicyCategory.INCREASING_FLOW_STRENGTH:
             kind = FeedEventKind.INCREASING_ACTIVITY
+        elif alert.lifecycle_state == AlertLifecycleState.RESOLVED:
+            kind = FeedEventKind.RESOLVED_ACTIVITY
         elif alert.direction == SurveillanceDirection.SELL:
             kind = FeedEventKind.NEW_SELLING
         else:

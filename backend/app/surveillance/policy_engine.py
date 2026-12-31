@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from app.surveillance.enums import (
+    AlertLifecycleState,
     AlertSeverity,
     PolicyCategory,
     ProvenanceKind,
@@ -142,7 +143,42 @@ class PolicyMatch:
     fingerprint: str
     triggering_detector: str
     reason: str
-    should_activate_immediately: bool
+    # How far the evidence allows the alert to go, and why. It never skips a step.
+    target_state: AlertLifecycleState
+    step_reasons: dict[AlertLifecycleState, str]
+
+
+def assess_lifecycle(
+    signal: ValidatedStockSignal, *, required_persistence: int
+) -> tuple[AlertLifecycleState, dict[AlertLifecycleState, str]]:
+    """Decide how far the evidence carries an alert: DETECTED, VALIDATING, CONFIRMED or ACTIVE.
+
+    VALIDATING needs data that is not stale. CONFIRMED also needs independent support: two detectors or
+    two timeframes that agree. ACTIVE also needs the activity to last over several data windows.
+    """
+    ev = signal.evidence
+    steps: dict[AlertLifecycleState, str] = {}
+    if ev.freshness == "STALE":
+        return AlertLifecycleState.DETECTED, steps
+    steps[AlertLifecycleState.VALIDATING] = (
+        f"Checking the evidence. Data is {ev.freshness.lower()}; source reliability is {ev.source_reliability.lower()}."
+    )
+    confirmed = ev.supporting_detectors >= 2 or len(ev.agreeing_timeframes) >= 2
+    outweighed = ev.opposing_detectors > ev.supporting_detectors or (
+        len(ev.opposing_timeframes) > len(ev.agreeing_timeframes)
+    )
+    if not confirmed or outweighed or ev.freshness == "UNKNOWN":
+        return AlertLifecycleState.VALIDATING, steps
+    steps[AlertLifecycleState.CONFIRMED] = (
+        f"Independent support: {ev.supporting_detectors} detector(s) and "
+        f"{len(ev.agreeing_timeframes)} timeframe(s) agree."
+    )
+    if signal.persistence_windows < required_persistence:
+        return AlertLifecycleState.CONFIRMED, steps
+    steps[AlertLifecycleState.ACTIVE] = (
+        f"The activity lasted {signal.persistence_windows} data windows (needs {required_persistence})."
+    )
+    return AlertLifecycleState.ACTIVE, steps
 
 
 class AlertPolicyEngine:
@@ -172,6 +208,18 @@ class AlertPolicyEngine:
         if pol.owner_user_id is not None and pol.owner_user_id != owner_user_id and not is_admin:
             return None
         if pol.owner_user_id is None and not is_admin:
+            own = next(
+                (
+                    p
+                    for p in self._policies.values()
+                    if p.owner_user_id == owner_user_id and p.category == pol.category
+                ),
+                None,
+            )
+            if own is not None:
+                changed = own.model_copy(update=req.model_dump(exclude_none=True))
+                self._policies[own.id] = changed
+                return changed
             # Clone a user-scoped override rather than mutating shared system default
             clone = pol.model_copy(
                 update={
@@ -186,6 +234,13 @@ class AlertPolicyEngine:
         self._policies[updated.id] = updated
         return updated
 
+    def load_saved(self, policy: AlertPolicySchema) -> None:
+        """Replace the in-memory policy of the same owner and category with a saved one."""
+        for pid, existing in list(self._policies.items()):
+            if existing.category == policy.category and existing.owner_user_id == policy.owner_user_id:
+                del self._policies[pid]
+        self._policies[policy.id] = policy
+
     def evaluate(
         self,
         *,
@@ -198,14 +253,23 @@ class AlertPolicyEngine:
             return []
         if prefs.watchlist_only_alerts and not signal.watchlist_priority:
             return []
-        if signal.data_provenance.kind == ProvenanceKind.UNAVAILABLE:
+        if signal.data_provenance.kind == ProvenanceKind.UNAVAILABLE or signal.evidence.freshness == "STALE":
             return []
         if signal.direction == SurveillanceDirection.BUY and not prefs.buy_alerts_enabled:
             return []
         if signal.direction == SurveillanceDirection.SELL and not prefs.sell_alerts_enabled:
             return []
 
-        active_detectors = [d for d in signal.detector_contributions if d.status != "NOT_TRIGGERED"]
+        # A detector that points the other way is not support for this signal.
+        opposite = {
+            SurveillanceDirection.BUY: SurveillanceDirection.SELL,
+            SurveillanceDirection.SELL: SurveillanceDirection.BUY,
+        }.get(signal.direction)
+        active_detectors = [
+            d
+            for d in signal.detector_contributions
+            if d.status == "TRIGGERED" and (opposite is None or d.direction != opposite)
+        ]
         top_detector = active_detectors[0].detector_name if active_detectors else "flow_strength_engine"
 
         policies_by_cat: dict[PolicyCategory, AlertPolicySchema] = {}
@@ -225,7 +289,7 @@ class AlertPolicyEngine:
             min_score = max(pol.min_activity_score, prefs.min_activity_score) if pol.category != PolicyCategory.WATCHLIST_STOCK_ACTIVITY else pol.min_activity_score
             min_conf = max(pol.min_evidence_confidence, prefs.min_evidence_confidence) if pol.category != PolicyCategory.WATCHLIST_STOCK_ACTIVITY else pol.min_evidence_confidence
 
-            matched, reason, immediate = self._check_category(
+            matched, reason = self._check_category(
                 pol=pol,
                 signal=signal,
                 min_score=min_score,
@@ -235,6 +299,16 @@ class AlertPolicyEngine:
             )
             if not matched:
                 continue
+            if pol.category == PolicyCategory.SUDDEN_ACTIVITY_DETERIORATION:
+                target, steps = AlertLifecycleState.ACTIVE, {
+                    AlertLifecycleState.VALIDATING: "Compared with the previous data window.",
+                    AlertLifecycleState.CONFIRMED: "The drop is measured, not inferred.",
+                    AlertLifecycleState.ACTIVE: reason,
+                }
+            else:
+                target, steps = assess_lifecycle(
+                    signal, required_persistence=max(pol.persistence_windows, prefs.min_persistence_windows)
+                )
             fp = f"{signal.instrument_key}:{pol.category.value}:{signal.direction.value}"
             matches.append(
                 PolicyMatch(
@@ -242,9 +316,13 @@ class AlertPolicyEngine:
                     fingerprint=fp,
                     triggering_detector=top_detector,
                     reason=reason,
-                    should_activate_immediately=immediate,
+                    target_state=target,
+                    step_reasons=steps,
                 )
             )
+        # The general watchlist rule only adds noise when a more specific rule already matched.
+        if len(matches) > 1:
+            matches = [m for m in matches if m.policy.category != PolicyCategory.WATCHLIST_STOCK_ACTIVITY]
         return matches
 
     @staticmethod
@@ -256,7 +334,7 @@ class AlertPolicyEngine:
         min_conf: float,
         active_detector_count: int,
         prefs: SurveillancePreferenceSchema,
-    ) -> tuple[bool, str, bool]:
+    ) -> tuple[bool, str]:
         score = signal.activity_score
         conf = signal.evidence_confidence
         dir_val = signal.direction
@@ -270,17 +348,16 @@ class AlertPolicyEngine:
                 return (
                     True,
                     f"Flow activity deteriorated sharply from {signal.previous_activity_score:.1f} to {score:.1f}.",
-                    True,
                 )
-            return False, "", False
+            return False, ""
 
         if dir_val not in (SurveillanceDirection.BUY, SurveillanceDirection.SELL):
-            return False, "", False
+            return False, ""
 
         if score < min_score or conf < min_conf:
-            return False, "", False
-        if active_detector_count < pol.min_detectors and score < min_score + 10.0:
-            return False, "", False
+            return False, ""
+        if active_detector_count < pol.min_detectors and score < min_score + 10.0:  # A very strong score may stand alone.
+            return False, ""
 
         req_persist = max(pol.persistence_windows, prefs.min_persistence_windows) if pol.category in (
             PolicyCategory.PERSISTENT_BUYING_ACTIVITY,
@@ -289,43 +366,43 @@ class AlertPolicyEngine:
 
         if pol.category == PolicyCategory.UNUSUAL_BUYING_ACTIVITY:
             if dir_val != SurveillanceDirection.BUY:
-                return False, "", False
+                return False, ""
             reason = f"Unusual buying flow {score:.1f} >= {min_score:.1f} (confidence {conf:.1f}%, {active_detector_count} detectors)."
-            return True, reason, (signal.persistence_windows >= req_persist or active_detector_count >= 2)
+            return True, reason
 
         if pol.category == PolicyCategory.UNUSUAL_SELLING_ACTIVITY:
             if dir_val != SurveillanceDirection.SELL:
-                return False, "", False
+                return False, ""
             reason = f"Unusual selling flow {score:.1f} >= {min_score:.1f} (confidence {conf:.1f}%, {active_detector_count} detectors)."
-            return True, reason, (signal.persistence_windows >= req_persist or active_detector_count >= 2)
+            return True, reason
 
         if pol.category == PolicyCategory.INCREASING_FLOW_STRENGTH:
             if signal.previous_activity_score is not None and score - signal.previous_activity_score >= 10.0:
                 reason = f"Flow strength accelerated from {signal.previous_activity_score:.1f} to {score:.1f}."
-                return True, reason, True
-            return False, "", False
+                return True, reason
+            return False, ""
 
         if pol.category == PolicyCategory.PERSISTENT_BUYING_ACTIVITY:
             if dir_val == SurveillanceDirection.BUY and signal.persistence_windows >= req_persist:
                 reason = f"Persistent buying flow across {signal.persistence_windows} windows ({score:.1f})."
-                return True, reason, True
-            return False, "", False
+                return True, reason
+            return False, ""
 
         if pol.category == PolicyCategory.PERSISTENT_SELLING_ACTIVITY:
             if dir_val == SurveillanceDirection.SELL and signal.persistence_windows >= req_persist:
                 reason = f"Persistent selling flow across {signal.persistence_windows} windows ({score:.1f})."
-                return True, reason, True
-            return False, "", False
+                return True, reason
+            return False, ""
 
         if pol.category == PolicyCategory.MULTI_TIMEFRAME_CONFIRMATION:
             req_tfs = max(pol.min_timeframes, prefs.min_timeframes)
             if signal.confirmed_timeframes_count >= req_tfs:
                 reason = f"Multi-timeframe {dir_val.value} alignment across {signal.confirmed_timeframes_count} timeframes."
-                return True, reason, True
-            return False, "", False
+                return True, reason
+            return False, ""
 
         if pol.category == PolicyCategory.WATCHLIST_STOCK_ACTIVITY:
             reason = f"Priority watchlist {dir_val.value} activity detected ({score:.1f}, confidence {conf:.1f}%)."
-            return True, reason, True
+            return True, reason
 
-        return False, "", False
+        return False, ""

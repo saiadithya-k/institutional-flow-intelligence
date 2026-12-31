@@ -5,13 +5,21 @@ from uuid import UUID, uuid4
 
 from app.core.exceptions import IFIException
 from app.entitlements.enums import DataAccessScope
-from app.surveillance.enums import AlertLifecycleState, ProvenanceKind
+from app.surveillance.enums import AlertLifecycleState, PolicyCategory, ProvenanceKind
 from app.surveillance.policy_engine import PolicyMatch
 from app.surveillance.schemas import (
     AlertHistoryEntrySchema,
     SurveillanceAlertSchema,
     ValidatedStockSignal,
 )
+
+MAX_CLOSED_IN_MEMORY = 500
+_STEPS = [
+    AlertLifecycleState.DETECTED,
+    AlertLifecycleState.VALIDATING,
+    AlertLifecycleState.CONFIRMED,
+    AlertLifecycleState.ACTIVE,
+]
 
 OPEN_ALERT_STATES = frozenset({
     AlertLifecycleState.DETECTED,
@@ -74,21 +82,6 @@ class AlertLifecycleManager:
         cooldown_secs = cooldown_override_seconds if cooldown_override_seconds is not None else match.policy.cooldown_seconds
 
         if existing_open is not None:
-            # Update existing open alert cleanly without spawning duplicates
-            prev_state = existing_open.lifecycle_state
-            target_state = prev_state
-            transitions: list[AlertHistoryEntrySchema] = []
-            newly_activated = False
-
-            if prev_state == AlertLifecycleState.DETECTED:
-                target_state = (
-                    AlertLifecycleState.ACTIVE if match.should_activate_immediately else AlertLifecycleState.VALIDATING
-                )
-            elif prev_state == AlertLifecycleState.VALIDATING and match.should_activate_immediately:
-                target_state = AlertLifecycleState.ACTIVE
-            elif prev_state == AlertLifecycleState.CONFIRMED:
-                target_state = AlertLifecycleState.ACTIVE
-
             score_changed = abs(existing_open.activity_score - signal.activity_score) >= 0.5
             existing_open.activity_score = signal.activity_score
             existing_open.buying_score = signal.buying_score
@@ -100,46 +93,14 @@ class AlertLifecycleManager:
             existing_open.timeframe_confirmations = signal.timeframe_confirmations
             existing_open.data_provenance = signal.data_provenance
             existing_open.provenance_kind = signal.data_provenance.kind
+            existing_open.evidence = signal.evidence
             existing_open.last_updated_at = now
 
-            if target_state != prev_state:
-                if target_state == AlertLifecycleState.ACTIVE and prev_state in (
-                    AlertLifecycleState.DETECTED,
-                    AlertLifecycleState.VALIDATING,
-                ):
-                    # Walk cleanly via CONFIRMED -> ACTIVE so audit log captures full lifecycle
-                    conf_entry = self._append_history(
-                        alert=existing_open,
-                        prev_state=prev_state,
-                        new_state=AlertLifecycleState.CONFIRMED,
-                        detector=match.triggering_detector,
-                        policy_version=match.policy.policy_version,
-                        reason="Persistence and evidence gates verified.",
-                        actor="surveillance_validator",
-                        now=now,
-                    )
-                    transitions.append(conf_entry)
-                    prev_for_active = AlertLifecycleState.CONFIRMED
-                    newly_activated = True
-                else:
-                    prev_for_active = prev_state
-                existing_open.lifecycle_state = target_state
-                entry = self._append_history(
-                    alert=existing_open,
-                    prev_state=prev_for_active,
-                    new_state=target_state,
-                    detector=match.triggering_detector,
-                    policy_version=match.policy.policy_version,
-                    reason=match.reason,
-                    actor="surveillance_engine",
-                    now=now,
-                )
-                transitions.append(entry)
-                if target_state == AlertLifecycleState.ACTIVE:
-                    newly_activated = True
-                    existing_open.cooldown_until = now + timedelta(seconds=cooldown_secs)
-                    self._cooldowns[(owner_user_id, match.fingerprint)] = existing_open.cooldown_until
-
+            transitions = self._advance(existing_open, match, now=now)
+            newly_activated = any(t.new_state == AlertLifecycleState.ACTIVE for t in transitions)
+            if newly_activated:
+                existing_open.cooldown_until = now + timedelta(seconds=cooldown_secs)
+                self._cooldowns[(owner_user_id, match.fingerprint)] = existing_open.cooldown_until
             return (existing_open if (transitions or score_changed) else None), transitions, newly_activated
 
         # Enforce cooldown on resolved/dismissed or recently active identical fingerprint
@@ -147,22 +108,12 @@ class AlertLifecycleManager:
         if cooldown_until is not None and now < cooldown_until:
             return None, [], False
 
-        access_scope = (
-            DataAccessScope.PERSONAL
-            if signal.data_classification.value == "PERSONAL_RESTRICTED"
-            else DataAccessScope.PERSONAL
-        )
-        initial_state = (
-            AlertLifecycleState.ACTIVE
-            if match.should_activate_immediately
-            else AlertLifecycleState.VALIDATING
-        )
         alert_id = uuid4()
         cd_ts = now + timedelta(seconds=cooldown_secs)
         alert = SurveillanceAlertSchema(
             alert_id=alert_id,
             owner_user_id=owner_user_id,
-            access_scope=access_scope,
+            access_scope=DataAccessScope.PERSONAL,  # An alert belongs to one user.
             data_classification=signal.data_classification,
             fingerprint=match.fingerprint,
             symbol=signal.symbol,
@@ -172,7 +123,7 @@ class AlertLifecycleManager:
             direction=signal.direction,
             category=match.policy.category,
             severity=match.policy.severity,
-            lifecycle_state=initial_state,
+            lifecycle_state=AlertLifecycleState.DETECTED,
             activity_score=signal.activity_score,
             buying_score=signal.buying_score,
             selling_score=signal.selling_score,
@@ -187,6 +138,7 @@ class AlertLifecycleManager:
             timeframe_confirmations=signal.timeframe_confirmations,
             data_provenance=signal.data_provenance,
             provenance_kind=signal.data_provenance.kind,
+            evidence=signal.evidence,
             is_read=False,
             first_detected_at=now,
             last_updated_at=now,
@@ -195,70 +147,85 @@ class AlertLifecycleManager:
         self._alerts[alert_id] = alert
         self._cooldowns[(owner_user_id, match.fingerprint)] = cd_ts
 
-        entries: list[AlertHistoryEntrySchema] = [
+        entries = [
             self._append_history(
                 alert=alert,
                 prev_state=None,
                 new_state=AlertLifecycleState.DETECTED,
                 detector=match.triggering_detector,
                 policy_version=match.policy.policy_version,
-                reason=f"Initial threshold detected for {signal.instrument_key}.",
+                reason=match.reason,
                 actor="surveillance_engine",
                 now=now,
             )
         ]
-        if initial_state == AlertLifecycleState.ACTIVE:
-            entries.append(
-                self._append_history(
-                    alert=alert,
-                    prev_state=AlertLifecycleState.DETECTED,
-                    new_state=AlertLifecycleState.VALIDATING,
-                    detector=match.triggering_detector,
-                    policy_version=match.policy.policy_version,
-                    reason="Signal validation passed quality & detector checks.",
-                    actor="surveillance_validator",
-                    now=now,
-                )
-            )
-            entries.append(
-                self._append_history(
-                    alert=alert,
-                    prev_state=AlertLifecycleState.VALIDATING,
-                    new_state=AlertLifecycleState.CONFIRMED,
-                    detector=match.triggering_detector,
-                    policy_version=match.policy.policy_version,
-                    reason="Policy criteria confirmed.",
-                    actor="alert_policy_engine",
-                    now=now,
-                )
-            )
-            entries.append(
-                self._append_history(
-                    alert=alert,
-                    prev_state=AlertLifecycleState.CONFIRMED,
-                    new_state=AlertLifecycleState.ACTIVE,
-                    detector=match.triggering_detector,
-                    policy_version=match.policy.policy_version,
-                    reason=match.reason,
-                    actor="surveillance_engine",
-                    now=now,
-                )
-            )
-        else:
-            entries.append(
-                self._append_history(
-                    alert=alert,
-                    prev_state=AlertLifecycleState.DETECTED,
-                    new_state=AlertLifecycleState.VALIDATING,
-                    detector=match.triggering_detector,
-                    policy_version=match.policy.policy_version,
-                    reason="Awaiting persistence across subsequent observation window.",
-                    actor="surveillance_validator",
-                    now=now,
-                )
-            )
+        entries.extend(self._advance(alert, match, now=now))
+        self._drop_old_closed(owner_user_id)
+        return alert, entries, alert.lifecycle_state == AlertLifecycleState.ACTIVE
 
-        return alert, entries, initial_state == AlertLifecycleState.ACTIVE
+    def _advance(self, alert: SurveillanceAlertSchema, match: PolicyMatch, *, now: datetime) -> list[AlertHistoryEntrySchema]:
+        """Move the alert forward one step at a time, as far as the evidence allows, and record each reason."""
+        entries: list[AlertHistoryEntrySchema] = []
+        for state in _STEPS[_STEPS.index(alert.lifecycle_state) + 1 : _STEPS.index(match.target_state) + 1]:
+            prev, alert.lifecycle_state = alert.lifecycle_state, state
+            entries.append(
+                self._append_history(
+                    alert=alert,
+                    prev_state=prev,
+                    new_state=state,
+                    detector=match.triggering_detector,
+                    policy_version=match.policy.policy_version,
+                    reason=match.step_reasons.get(state, match.reason),
+                    actor="surveillance_validator",
+                    now=now,
+                )
+            )
+        return entries
+
+    def _drop_old_closed(self, owner_user_id: UUID) -> None:
+        """Keep the newest closed alerts in memory. All of them stay in the database."""
+        closed = [
+            a for a in self._alerts.values()
+            if a.owner_user_id == owner_user_id and a.lifecycle_state not in OPEN_ALERT_STATES
+        ]
+        for a in sorted(closed, key=lambda x: x.last_updated_at)[: max(0, len(closed) - MAX_CLOSED_IN_MEMORY)]:
+            self._alerts.pop(a.alert_id, None)
+            self._history.pop(a.alert_id, None)
+
+    def open_alerts(self) -> list[SurveillanceAlertSchema]:
+        return [a for a in self._alerts.values() if a.lifecycle_state in OPEN_ALERT_STATES]
+
+    def resolve_unwatched(
+        self, *, owner_user_id: UUID, instrument_keys: list[str], now: datetime
+    ) -> list[SurveillanceAlertSchema]:
+        """Close the open alerts of stocks that left the watchlist, because nothing updates them any more."""
+        out = []
+        for alert in self._alerts.values():
+            if (
+                alert.owner_user_id == owner_user_id
+                and alert.instrument_key in instrument_keys
+                and alert.lifecycle_state in OPEN_ALERT_STATES
+            ):
+                self._resolve(alert, "The stock was removed from the watchlist.", now)
+                out.append(alert)
+        return out
+
+    def _resolve(self, alert: SurveillanceAlertSchema, reason: str, now: datetime) -> AlertHistoryEntrySchema:
+        prev = alert.lifecycle_state
+        alert.lifecycle_state = AlertLifecycleState.RESOLVED
+        alert.resolved_at = now
+        alert.last_updated_at = now
+        alert.resolution_reason = reason
+        return self._append_history(
+            alert=alert,
+            prev_state=prev,
+            new_state=AlertLifecycleState.RESOLVED,
+            detector=alert.triggering_detector,
+            policy_version=alert.policy_version,
+            reason=reason,
+            actor="surveillance_engine",
+            now=now,
+        )
 
     def auto_resolve_decayed(
         self,
@@ -276,31 +243,19 @@ class AlertLifecycleManager:
                 continue
             if alert.lifecycle_state not in OPEN_ALERT_STATES:
                 continue
-            decayed = (
-                signal.activity_score < resolution_threshold
-                or (alert.direction != signal.direction and signal.direction.value in ("BUY", "SELL"))
-                or signal.data_provenance.kind == ProvenanceKind.UNAVAILABLE
-            )
-            if not decayed:
+            if alert.category == PolicyCategory.SUDDEN_ACTIVITY_DETERIORATION and alert.first_detected_at == now:
+                continue  # A drop alert reports low activity, so low activity must not close it at once.
+            if signal.data_provenance.kind == ProvenanceKind.UNAVAILABLE:
+                reason = "There is no usable data for this stock any more."
+            elif signal.evidence.freshness == "STALE":
+                reason = "No new data arrived, so the activity can no longer be confirmed."
+            elif alert.direction != signal.direction and signal.direction.value in ("BUY", "SELL"):
+                reason = f"The direction changed to {signal.direction.value}."
+            elif signal.activity_score < resolution_threshold:
+                reason = f"Activity fell to {signal.activity_score:.0f}, below {resolution_threshold:.0f}."
+            else:
                 continue
-            prev = alert.lifecycle_state
-            alert.lifecycle_state = AlertLifecycleState.RESOLVED
-            alert.resolved_at = now
-            alert.last_updated_at = now
-            alert.resolution_reason = (
-                f"Activity subsided to {signal.activity_score:.1f} ({signal.direction.value})."
-            )
-            entry = self._append_history(
-                alert=alert,
-                prev_state=prev,
-                new_state=AlertLifecycleState.RESOLVED,
-                detector=alert.triggering_detector,
-                policy_version=alert.policy_version,
-                reason=alert.resolution_reason,
-                actor="surveillance_engine",
-                now=now,
-            )
-            resolved.append((alert, entry))
+            resolved.append((alert, self._resolve(alert, reason, now)))
         return resolved
 
     def mark_read(

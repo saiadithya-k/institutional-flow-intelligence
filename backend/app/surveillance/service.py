@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import desc, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent_framework.events import AgentEvent, EventType
 from app.core.config import Settings
@@ -47,10 +47,12 @@ from app.surveillance.schemas import (
     AlertPolicyUpdateRequest,
     AlertStatsSchema,
     DetectorContributionItem,
+    EvidenceDetail,
     ProvenancePayload,
     StockInvestigationSchema,
     SurveillanceAlertSchema,
     SurveillanceFeedItemSchema,
+    SurveillanceIncidentSchema,
     SurveillancePreferenceSchema,
     SurveillancePreferenceUpdateRequest,
     SurveillanceStatusSchema,
@@ -68,6 +70,21 @@ from app.surveillance.ws import SurveillanceWebSocketHub
 
 logger = logging.getLogger(__name__)
 
+_STATE_RANK = {
+    s: i
+    for i, s in enumerate(
+        (
+            AlertLifecycleState.DISMISSED,
+            AlertLifecycleState.RESOLVED,
+            AlertLifecycleState.DETECTED,
+            AlertLifecycleState.VALIDATING,
+            AlertLifecycleState.CONFIRMED,
+            AlertLifecycleState.ACTIVE,
+        )
+    )
+}
+_SEVERITY_RANK = {s: i for i, s in enumerate(AlertSeverity)}
+
 
 class InstitutionalSurveillanceService:
     """High-level service coordinating persistence, surveillance cycles, RBAC, and WS delivery."""
@@ -82,7 +99,9 @@ class InstitutionalSurveillanceService:
         confirmation_service: MultiTimeframeConfirmationService | None = None,
         event_backbone: EventBackboneService | None = None,
         ws_hub: SurveillanceWebSocketHub | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> None:
+        self.session_factory = session_factory
         self.settings = settings
         self.policy_service = policy_service
         self.event_backbone = event_backbone
@@ -113,6 +132,7 @@ class InstitutionalSurveillanceService:
         self._preferences: dict[UUID, SurveillancePreferenceSchema] = {}
         self._feed: dict[UUID, list[SurveillanceFeedItemSchema]] = {}
         self._active_owners: set[UUID] = {_LOCAL_OWNER_UUID}
+        self._policies_loaded_for: set[str] = set()
 
     # ------------------------------------------------------------------
     # Preferences & Policies
@@ -150,9 +170,10 @@ class InstitutionalSurveillanceService:
                 return pref
 
         pref = SurveillancePreferenceSchema(owner_user_id=owner_user_id)
+        if session is None:
+            return pref  # Not cached: saved settings may exist that could not be read here.
         self._preferences[owner_user_id] = pref
-        if session is not None:
-            await self._upsert_preference(pref, session=session)
+        await self._upsert_preference(pref, session=session)
         return pref
 
     async def update_preferences(
@@ -169,6 +190,8 @@ class InstitutionalSurveillanceService:
         updates["updated_at"] = datetime.now(timezone.utc)
         updated = current.model_copy(update=updates)
         self._preferences[owner_user_id] = updated
+        # The same data must be judged again under the new settings.
+        self.universe.forget_evaluations(str(owner_user_id))
         if session is not None:
             await self._upsert_preference(updated, session=session)
         return updated
@@ -213,6 +236,35 @@ class InstitutionalSurveillanceService:
 
     def list_policies(self, *, owner_user_id: UUID) -> list[AlertPolicySchema]:
         return self.policy_engine.list_policies(owner_user_id=owner_user_id)
+
+    async def load_policies(self, *, owner_user_id: UUID, session: AsyncSession) -> None:
+        """Load saved alert rules once per user, so changes survive a restart."""
+        keys = [k for k in ("SYSTEM", str(owner_user_id)) if k not in self._policies_loaded_for]
+        if not keys:
+            return
+        rows = await session.scalars(
+            select(SurveillanceAlertPolicy).where(SurveillanceAlertPolicy.owner_scope_key.in_(keys))
+        )
+        for r in rows:
+            self.policy_engine.load_saved(
+                AlertPolicySchema(
+                    id=r.id,
+                    name=r.name,
+                    category=PolicyCategory(r.category),
+                    policy_version=r.policy_version,
+                    enabled=r.enabled,
+                    min_activity_score=r.min_activity_score,
+                    min_evidence_confidence=r.min_evidence_confidence,
+                    min_detectors=r.min_detectors,
+                    min_timeframes=r.min_timeframes,
+                    persistence_windows=r.persistence_windows,
+                    cooldown_seconds=r.cooldown_seconds,
+                    watchlist_only=r.watchlist_only,
+                    severity=AlertSeverity(r.severity),
+                    owner_user_id=r.owner_user_id,
+                )
+            )
+        self._policies_loaded_for.update(keys)
 
     async def update_policy(
         self,
@@ -465,6 +517,8 @@ class InstitutionalSurveillanceService:
             await self._hydrate_watchlists_from_db(owner_user_id=owner_user_id, allow_all=False, session=session)
             await self._hydrate_alerts_from_db(owner_user_id=owner_user_id, allow_all=False, session=session)
 
+            await self.load_policies(owner_user_id=owner_user_id, session=session)
+
         prefs = await self.get_preferences(owner_user_id=owner_user_id, session=session)
         alerts_changed, feed_events = await self.coordinator.run_cycle_for_user(
             owner_user_id=owner_user_id,
@@ -507,10 +561,34 @@ class InstitutionalSurveillanceService:
         return {"alerts_changed": alerts_changed, "feed_events": feed_events}
 
     async def run_scheduled_surveillance_pass(self) -> int:
+        """Check every user's watchlist and save the results. One user's failure does not stop the others."""
+        if self.session_factory is None:
+            total = 0
+            for uid in list(self._active_owners):
+                total += len((await self.run_cycle(owner_user_id=uid))["alerts_changed"])
+            return total
+        async with self.session_factory() as session:
+            owners = set(await session.scalars(select(SurveillanceWatchlistItem.owner_user_id).distinct()))
+            shared = await session.scalar(
+                select(SurveillanceWatchlistItem.id)
+                .join(SurveillanceWatchlist, SurveillanceWatchlistItem.watchlist_id == SurveillanceWatchlist.id)
+                .where(SurveillanceWatchlist.access_scope == DataAccessScope.TEAM.value)
+                .limit(1)
+            )
+        if shared is not None:
+            owners |= self._active_owners  # A shared list also belongs to users without a list of their own.
+        else:
+            # A user who just removed their last stock may still have open alerts to close.
+            owners |= {a.owner_user_id for a in self.lifecycle.open_alerts()}
         total = 0
-        for uid in list(self._active_owners):
-            res = await self.run_cycle(owner_user_id=uid, requested_scope=DataAccessScope.TEAM, publish_events=True)
-            total += len(res["alerts_changed"])
+        for uid in owners:
+            try:
+                async with self.session_factory() as session:
+                    res = await self.run_cycle(owner_user_id=uid, session=session)
+                    await session.commit()
+                total += len(res["alerts_changed"])
+            except Exception:
+                logger.exception("Surveillance pass failed for one user; the others continue")
         return total
 
     async def _publish_backbone_events(self, *, owner_user_id: UUID, alerts: list[SurveillanceAlertSchema]) -> None:
@@ -601,9 +679,9 @@ class InstitutionalSurveillanceService:
         )
         notes: list[str] = []
         if not states:
-            notes.append("No active flow candidates/scores ingested yet; watchlist items queued for monitoring.")
+            notes.append("Your watchlist is empty. Add stocks to start surveillance.")
         if unavailable_count > 0:
-            notes.append(f"{unavailable_count} monitored symbol(s) currently lack verified evidence or entitlement.")
+            notes.append(f"{unavailable_count} watchlist stock(s) have no usable data right now.")
 
         live_trading = bool(getattr(self.settings, "ENABLE_LIVE_TRADING", False))
         return SurveillanceStatusSchema(
@@ -697,13 +775,14 @@ class InstitutionalSurveillanceService:
                 requested_scope=requested_scope,
                 watchlist_priority=instrument_key in self.watchlists.get_priority_instrument_keys(owner_user_id=owner_user_id),
             )
-            st = self.universe.record_state(str(owner_user_id), sig, active_alert_count=0)
+            st = self.universe.build_state(sig)  # A one-time look; the stock is not put under surveillance.
 
         alerts = [
             a
             for a in await self.list_alerts(owner_user_id=owner_user_id, session=session)
             if a.instrument_key == instrument_key
         ]
+        # The newest lifecycle entries of every alert about this stock.
         history: list[AlertHistoryEntrySchema] = []
         for a in alerts:
             history.extend(
@@ -754,6 +833,52 @@ class InstitutionalSurveillanceService:
             q = symbol.strip().upper()
             items = [i for i in items if q in i.symbol.upper()]
         return items
+
+    async def list_incidents(
+        self,
+        *,
+        owner_user_id: UUID,
+        open_only: bool = True,
+        limit: int = 100,
+        session: AsyncSession | None = None,
+    ) -> list[SurveillanceIncidentSchema]:
+        """Group alerts by stock and direction, so one event is not shown as several alerts."""
+        groups: dict[tuple[str, SurveillanceDirection, bool], list[SurveillanceAlertSchema]] = {}
+        for a in await self.list_alerts(owner_user_id=owner_user_id, session=session):
+            is_open = a.lifecycle_state in OPEN_ALERT_STATES
+            if open_only and not is_open:
+                continue
+            groups.setdefault((a.instrument_key, a.direction, is_open), []).append(a)
+        out = []
+        for (key, direction, is_open), alerts in groups.items():
+            lead = max(
+                alerts,
+                key=lambda a: (_STATE_RANK[a.lifecycle_state], _SEVERITY_RANK[a.severity], a.last_updated_at),
+            )
+            out.append(
+                SurveillanceIncidentSchema(
+                    incident_key=f"{key}:{direction.value}:{'open' if is_open else 'closed'}",
+                    instrument_key=key,
+                    symbol=lead.symbol,
+                    exchange=lead.exchange,
+                    market=lead.market,
+                    direction=direction,
+                    lifecycle_state=lead.lifecycle_state,
+                    severity=max((a.severity for a in alerts), key=lambda s: _SEVERITY_RANK[s]),
+                    headline_category=lead.category,
+                    categories=sorted({a.category for a in alerts}, key=lambda c: c.value),
+                    alert_ids=[a.alert_id for a in alerts],
+                    unread_count=sum(1 for a in alerts if not a.is_read),
+                    activity_score=lead.activity_score,
+                    evidence_confidence=lead.evidence_confidence,
+                    provenance_kind=lead.provenance_kind,
+                    evidence=lead.evidence,
+                    first_detected_at=min(a.first_detected_at for a in alerts),
+                    last_updated_at=max(a.last_updated_at for a in alerts),
+                )
+            )
+        out.sort(key=lambda i: (_STATE_RANK[i.lifecycle_state], i.activity_score), reverse=True)
+        return out[:limit]
 
     async def get_alert_stats(
         self,
@@ -943,6 +1068,7 @@ class InstitutionalSurveillanceService:
                 detector_contributions=[d.model_dump(mode="json") for d in st.detector_contributions],
                 timeframe_confirmations=[t.model_dump(mode="json") for t in st.timeframe_confirmations],
                 data_provenance=st.data_provenance.model_dump(mode="json"),
+                evidence_detail=st.evidence.model_dump(mode="json"),
                 last_evaluated_at=st.last_evaluated_at,
                 updated_at=now,
             )
@@ -961,6 +1087,7 @@ class InstitutionalSurveillanceService:
                     "detector_contributions": [d.model_dump(mode="json") for d in st.detector_contributions],
                     "timeframe_confirmations": [t.model_dump(mode="json") for t in st.timeframe_confirmations],
                     "data_provenance": st.data_provenance.model_dump(mode="json"),
+                    "evidence_detail": st.evidence.model_dump(mode="json"),
                     "last_evaluated_at": st.last_evaluated_at,
                     "updated_at": now,
                 },
@@ -1005,6 +1132,7 @@ class InstitutionalSurveillanceService:
                 detector_contributions=[d.model_dump(mode="json") for d in alert.detector_contributions],
                 timeframe_confirmations=[t.model_dump(mode="json") for t in alert.timeframe_confirmations],
                 data_provenance=alert.data_provenance.model_dump(mode="json"),
+                evidence_detail=alert.evidence.model_dump(mode="json"),
                 provenance_kind=alert.provenance_kind.value,
                 is_read=alert.is_read,
                 acknowledged_at=alert.acknowledged_at,
@@ -1029,6 +1157,7 @@ class InstitutionalSurveillanceService:
                     "detector_contributions": [d.model_dump(mode="json") for d in alert.detector_contributions],
                     "timeframe_confirmations": [t.model_dump(mode="json") for t in alert.timeframe_confirmations],
                     "data_provenance": alert.data_provenance.model_dump(mode="json"),
+                    "evidence_detail": alert.evidence.model_dump(mode="json"),
                     "provenance_kind": alert.provenance_kind.value,
                     "is_read": alert.is_read,
                     "acknowledged_at": alert.acknowledged_at,
@@ -1103,6 +1232,7 @@ class InstitutionalSurveillanceService:
                 detector_contributions=[DetectorContributionItem(**d) for d in (row.detector_contributions or [])],
                 timeframe_confirmations=[TimeframeConfirmationItem(**t) for t in (row.timeframe_confirmations or [])],
                 data_provenance=ProvenancePayload(**(row.data_provenance or {})),
+                evidence=EvidenceDetail(**(row.evidence_detail or {})),
                 provenance_kind=ProvenanceKind(row.provenance_kind),
                 is_read=row.is_read,
                 acknowledged_at=row.acknowledged_at,
@@ -1114,6 +1244,10 @@ class InstitutionalSurveillanceService:
                 cooldown_until=row.cooldown_until,
             )
             self.lifecycle._alerts[alert.alert_id] = alert
+            if alert.cooldown_until is not None:
+                key = (alert.owner_user_id, alert.fingerprint)
+                if alert.cooldown_until > self.lifecycle._cooldowns.get(key, alert.first_detected_at):
+                    self.lifecycle._cooldowns[key] = alert.cooldown_until
             hist_rows = (
                 await session.scalars(
                     select(SurveillanceAlertHistory)

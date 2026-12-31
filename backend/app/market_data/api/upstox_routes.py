@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import IFIException
 from app.database.session import get_db_session
+from app.security.dependencies import require_owner
 from app.entitlements.enums import DataAccessScope, DataPurpose
 from app.entitlements.policy import enforce_shared_pipeline_access
 from app.market_data.instruments.models import Exchange, Instrument
@@ -82,7 +83,7 @@ async def upstox_capabilities(request: Request) -> dict[str, Any]:
     return provider.capabilities().model_dump()
 
 
-@router.post("/connect", summary="Owner-only connect to Upstox Market Feed V3")
+@router.post("/connect", summary="Owner-only connect to Upstox Market Feed V3", dependencies=[Depends(require_owner)])
 async def upstox_connect(request: Request) -> dict[str, Any]:
     _require_owner_local_access(request)
     settings = request.app.state.settings
@@ -111,7 +112,7 @@ async def upstox_connect(request: Request) -> dict[str, Any]:
     return {"status": "connecting", "websocket": ws.status()}
 
 
-@router.post("/disconnect", summary="Owner-only disconnect from Upstox Market Feed V3")
+@router.post("/disconnect", summary="Owner-only disconnect from Upstox Market Feed V3", dependencies=[Depends(require_owner)])
 async def upstox_disconnect(request: Request) -> dict[str, Any]:
     _require_owner_local_access(request)
     ws = getattr(request.app.state, "upstox_ws_manager", None)
@@ -120,7 +121,7 @@ async def upstox_disconnect(request: Request) -> dict[str, Any]:
     return {"status": "disconnected", "websocket": ws.status() if ws else {"running": False, "connected": False}}
 
 
-@router.get("/instruments", summary="List NSE/BSE instruments mapped for Upstox")
+@router.get("/instruments", summary="List NSE/BSE instruments mapped for Upstox", dependencies=[Depends(require_owner)])
 async def upstox_instruments(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -156,7 +157,7 @@ async def upstox_instruments(
     }
 
 
-@router.get("/market-data/status", summary="Upstox personal database storage counts")
+@router.get("/market-data/status", summary="Upstox personal database storage counts", dependencies=[Depends(require_owner)])
 async def upstox_market_data_status(
     request: Request,
     session: AsyncSession = Depends(get_db_session),

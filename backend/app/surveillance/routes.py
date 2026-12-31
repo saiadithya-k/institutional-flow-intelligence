@@ -164,6 +164,20 @@ async def investigate_stock(
     return res.model_dump(mode="json")
 
 
+@surveillance_router.get("/incidents", summary="Alerts grouped into one incident per stock and direction")
+async def list_surveillance_incidents(
+    request: Request,
+    include_closed: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=500),
+    principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.FLOW_READ)),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    items = await _get_service(request).list_incidents(
+        owner_user_id=principal.user_id, open_only=not include_closed, limit=limit, session=session
+    )
+    return {"items": [i.model_dump(mode="json") for i in items], "total": len(items)}
+
+
 @surveillance_router.get("/watchlists", summary="List user and authorized shared watchlists")
 async def list_watchlists(
     request: Request,

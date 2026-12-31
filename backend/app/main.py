@@ -317,6 +317,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         flow_strength_service=app.state.flow_strength_service,
         confirmation_service=app.state.confirmation_service,
         event_backbone=app.state.event_backbone_service,
+        session_factory=db_session_factory,
     )
     app.state.agent_bootstrap = AgentAndWorkerRuntimeBootstrap(
         settings=settings,
