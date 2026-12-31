@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     WORKER_SHUTDOWN_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=120.0)
     SCHEDULER_TICK_INTERVAL_SECONDS: float = Field(default=30.0, gt=0.5, le=3600.0)
 
+    # Free local AI (Ollama). Only this computer may be used; "host.docker.internal" is this computer
+    # as seen from a Docker container.
+    LOCAL_LLM_BASE_URL: str = "http://127.0.0.1:11434"
+    LOCAL_LLM_MODEL: str = "llama3.2:3b"
+    LOCAL_LLM_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0.0, le=120.0)
+
     DISCOVERY_DEFAULT_PAGE_SIZE: int = Field(default=100, ge=1, le=5000)
     DISCOVERY_MAX_BATCH_SIZE: int = Field(default=5000, ge=1, le=50000)
     DISABLED_PROVIDERS: Annotated[list[str], NoDecode] = Field(default_factory=list)

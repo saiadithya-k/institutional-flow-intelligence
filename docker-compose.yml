@@ -88,6 +88,10 @@ services:
       ENABLE_BACKGROUND_WORKERS: ${ENABLE_BACKGROUND_WORKERS:-true}
       # To use the app without logging in, set AUTH_ENABLED=false in .env (only on your own computer).
       AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      # Ollama runs on your computer, outside the container.
+      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${APP_PORT:-8000}:8000"
     volumes:

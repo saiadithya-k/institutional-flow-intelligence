@@ -42,6 +42,7 @@ from app.market_data.orchestration.engine_stages import PipelineEngines
 from app.market_data.orchestration.service import IntelligencePipelineService
 from app.market_data.orchestration.state_store import restore_engines, save_state
 from app.fundamental.evidence import EvidenceIntelligenceService
+from app.fundamental.llm.schemas import LocalLLMConfig
 from app.fundamental.llm import LocalAIGatewayService
 from app.fundamental.service import FundamentalDataService
 from app.monitoring.service import PipelineMonitoringService
@@ -265,7 +266,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         policy_service=data_access_policy_service,
         event_backbone=app.state.event_backbone_service,
     )
-    app.state.local_llm_gateway = LocalAIGatewayService()
+    app.state.local_llm_gateway = LocalAIGatewayService(
+        config=LocalLLMConfig(
+            base_url=settings.LOCAL_LLM_BASE_URL,
+            model_name=settings.LOCAL_LLM_MODEL,
+            timeout_seconds=settings.LOCAL_LLM_TIMEOUT_SECONDS,
+            max_retries=0,
+        )
+    )
     from app.backtesting.service import BacktestingService
     from app.paper_trading.refresh import refresh_paper_accounts
     from app.paper_trading.service import PaperTradingService
@@ -308,6 +316,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         event_backbone=app.state.event_backbone_service,
         monitoring_service=app.state.monitoring_service,
     )
+    from app.intelligence.service import StockIntelligenceService
     from app.surveillance.service import InstitutionalSurveillanceService
 
     app.state.surveillance_service = InstitutionalSurveillanceService(
@@ -334,6 +343,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_client=redis_client,
     )
     app.state.agent_bootstrap.surveillance_service = app.state.surveillance_service
+    app.state.intelligence_service = StockIntelligenceService(
+        policy_service=data_access_policy_service,
+        surveillance=app.state.surveillance_service,
+        local_ai=app.state.local_llm_gateway,
+        session_factory=db_session_factory,
+    )
+    app.state.agent_bootstrap.add_job(
+        "update stock intelligence", 60 * 60, app.state.intelligence_service.refresh_watchlists
+    )
     tick = settings.SCHEDULER_TICK_INTERVAL_SECONDS
     app.state.agent_bootstrap.add_job(
         "check waiting paper orders",

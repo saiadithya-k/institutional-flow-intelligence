@@ -9,6 +9,7 @@ from app.api.routes.system import router as system_router
 from app.backtesting.routes import router as backtesting_router
 from app.entitlements.api.routes import router as entitlements_router
 from app.fundamental.api.routes import router as fundamentals_router
+from app.intelligence.routes import router as intelligence_router
 from app.macro.api.routes import router as macro_router
 from app.market_data.api.aggregation_routes import router as aggregation_router
 from app.market_data.api.binance_routes import router as binance_market_data_router
@@ -75,6 +76,8 @@ api_v1_router.include_router(institutional_router, dependencies=_FLOW_DEP)
 
 # Fundamental intelligence routes
 api_v1_router.include_router(fundamentals_router, dependencies=_FUND_DEP)
+
+api_v1_router.include_router(intelligence_router)
 
 # Per-route RBAC + server-side ownership routes
 api_v1_router.include_router(risk_router)
