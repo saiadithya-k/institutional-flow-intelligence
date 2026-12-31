@@ -139,6 +139,7 @@ from app.security.models import (
     SecurityUserRoleModel,
 )
 from app.intelligence.models import StockIntelligenceReport
+from app.research.models import ResearchRun
 from app.surveillance.models import (
     SurveillanceAlert,
     SurveillanceAlertHistory,
@@ -175,6 +176,7 @@ from app.sec_edgar.models import (
 )
 
 __all__ = [
+    "ResearchRun",
     "StockIntelligenceReport",
     "Exchange",
     "FxCurrency",

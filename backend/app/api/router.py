@@ -28,6 +28,7 @@ from app.market_data.api.signal_routes import router as signal_router
 from app.market_data.api.upstox_routes import router as upstox_router
 from app.market_data.fx.api.routes import router as fx_router
 from app.paper_trading.api import router as paper_trading_router
+from app.research.routes import router as research_router
 from app.risk.api import router as risk_router
 from app.sec_edgar.api.routes import router as sec_router
 from app.security.dependencies import require_permission
@@ -83,6 +84,7 @@ api_v1_router.include_router(intelligence_router)
 api_v1_router.include_router(risk_router)
 api_v1_router.include_router(paper_trading_router)
 api_v1_router.include_router(backtesting_router)
+api_v1_router.include_router(research_router)
 
 # Additive Institutional Activity Surveillance & In-App Alert routes
 from app.surveillance.routes import alerts_router, surveillance_router, surveillance_ws_router
