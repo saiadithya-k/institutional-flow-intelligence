@@ -153,8 +153,8 @@ def assess_lifecycle(
 ) -> tuple[AlertLifecycleState, dict[AlertLifecycleState, str]]:
     """Decide how far the evidence carries an alert: DETECTED, VALIDATING, CONFIRMED or ACTIVE.
 
-    VALIDATING needs data that is not stale. CONFIRMED also needs independent support: two detectors or
-    two timeframes that agree. ACTIVE also needs the activity to last over several data windows.
+    VALIDATING needs data that is not stale. CONFIRMED also needs a baseline of normal activity and
+    independent support: two detectors or two timeframes that agree. ACTIVE also needs the activity to last over several data windows.
     """
     ev = signal.evidence
     steps: dict[AlertLifecycleState, str] = {}
@@ -167,7 +167,7 @@ def assess_lifecycle(
     outweighed = ev.opposing_detectors > ev.supporting_detectors or (
         len(ev.opposing_timeframes) > len(ev.agreeing_timeframes)
     )
-    if not confirmed or outweighed or ev.freshness == "UNKNOWN":
+    if not confirmed or outweighed or not ev.has_baseline or ev.freshness == "UNKNOWN":
         return AlertLifecycleState.VALIDATING, steps
     steps[AlertLifecycleState.CONFIRMED] = (
         f"Independent support: {ev.supporting_detectors} detector(s) and "
@@ -356,7 +356,9 @@ class AlertPolicyEngine:
 
         if score < min_score or conf < min_conf:
             return False, ""
-        if active_detector_count < pol.min_detectors and score < min_score + 10.0:  # A very strong score may stand alone.
+        # A very strong score may stand alone, but only where it is known what is normal for this stock.
+        may_stand_alone = signal.evidence.has_baseline and score >= min_score + 10.0
+        if active_detector_count < pol.min_detectors and not may_stand_alone:
             return False, ""
 
         req_persist = max(pol.persistence_windows, prefs.min_persistence_windows) if pol.category in (

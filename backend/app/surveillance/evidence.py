@@ -20,6 +20,8 @@ from app.surveillance.schemas import (
 TIMEFRAME_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 MIN_STALE_SECONDS = 3600
 
+_BASELINE_INPUTS = {"volume_surge", "volume_percentile"}
+
 INFERENCE_NOTICE = (
     "Inferred from trade patterns. It does not identify who traded or confirm institutional buying or selling."
 )
@@ -129,7 +131,11 @@ def build_evidence_detail(
     trade_level = bool(cap and cap.trade_level_supported)
     coverage = best_score.data_coverage if best_score else None
 
+    # The scoring engine lists these when it has too few earlier windows to compare with.
+    has_baseline = best_score is None or not _BASELINE_INPUTS & {m.lower() for m in best_score.missing_evidence}
     missing: list[str] = []
+    if not has_baseline:
+        missing.append("There is too little history to know what is normal for this stock, so nothing can be confirmed yet.")
     if as_of is None:
         missing.append("The data has no timestamp, so its age is unknown.")
     if is_stale and age is not None:
@@ -147,7 +153,6 @@ def build_evidence_detail(
             missing.append(
                 f"{best_score.unknown_volume_share:.0%} of the volume could not be classified as buying or selling."
             )
-        missing.extend(f"Missing input: {m.replace('_', ' ').lower()}." for m in best_score.missing_evidence[:4])
     if not detectors:
         missing.append("No detector was triggered.")
     if len(timeframes) < 2:
@@ -170,7 +175,9 @@ def build_evidence_detail(
         why.append(f"Flow strength for {side} is {activity_score:.0f} out of 100.")
         for d in supporting[:3]:
             text = d.detector_name.replace("_", " ")
-            if d.observed_metric is not None and d.baseline_metric is not None:
+            if d.detector_name == "price_flow_divergence":
+                why.append("The price did not follow the flow: price and trades point in different directions.")
+            elif d.observed_metric is not None and d.baseline_metric is not None:
                 why.append(f"The {text} detector measured {d.observed_metric:.2f} against a normal level of {d.baseline_metric:.2f}.")
             else:
                 why.append(f"The {text} detector was triggered.")
@@ -206,6 +213,7 @@ def build_evidence_detail(
         source_reliability=reliability,
         source_reliability_reason=reason,
         trade_level_source=trade_level,
+        has_baseline=has_baseline,
         supporting_detectors=len(supporting),
         opposing_detectors=len(opposing),
         agreeing_timeframes=agreeing,

@@ -79,6 +79,7 @@ class EvidenceDetail(BaseModel):
     source_reliability: str = "NONE"  # HIGH, MEDIUM, LOW, NONE
     source_reliability_reason: str = "No data."
     trade_level_source: bool = False
+    has_baseline: bool = True  # False while there is too little history to know what is normal.
     supporting_detectors: int = 0
     opposing_detectors: int = 0
     agreeing_timeframes: list[str] = Field(default_factory=list)

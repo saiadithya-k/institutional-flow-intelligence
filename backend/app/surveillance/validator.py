@@ -423,8 +423,8 @@ class SignalValidationEngine:
         by_name: dict[str, DetectorContributionItem] = {}
         for cand in candidates:
             for ev in cand.evidence_records:
-                if ev.status == DetectorStatus.NOT_TRIGGERED:
-                    continue
+                if ev.status != DetectorStatus.TRIGGERED:
+                    continue  # "Not enough data" is not evidence.
                 conf_pct = round(ev.confidence_score * 100.0 if ev.confidence_score <= 1.0 else ev.confidence_score, 2)
                 prev = by_name.get(ev.detector_name)
                 if prev is None or conf_pct > prev.confidence_score:

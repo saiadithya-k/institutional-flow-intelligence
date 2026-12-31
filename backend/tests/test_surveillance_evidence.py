@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import Settings
 from app.entitlements.enums import DataClassification
 from app.main import create_app
+from app.market_data.institutional.enums import DetectorStatus
 from app.security.dependencies import get_current_user
 from app.security.enums import UserStatus
 from app.security.permissions import permissions_for_roles
@@ -105,6 +106,26 @@ async def test_one_weak_detector_stays_in_validating() -> None:
     await svc.run_cycle(owner_user_id=user, publish_events=False)
     alerts = await svc.list_alerts(owner_user_id=user)
     assert alerts and all(a.lifecycle_state == S.VALIDATING for a in alerts)
+
+
+async def test_without_a_baseline_nothing_is_confirmed() -> None:
+    """A few random trades after a cold start can score high. That must not look like a finding."""
+    svc, user = _build_isolated_service(), uuid4()
+    await _watch(svc, user, "NASDAQ:AAPL", "NASDAQ:COLD")
+    for key in ("NASDAQ:AAPL", "NASDAQ:COLD"):
+        _seed_instrument_signal(svc, instrument_key=key)
+    for s in svc.validator.flow_strength_service.engine.list_latest_scores():
+        s.missing_evidence.extend(["volume_surge", "volume_percentile"])
+    for c in svc.validator.institutional_service.engine._candidates.values():
+        if c.provider_instrument_key == "NASDAQ:COLD":  # One detector only; the other had too little data.
+            c.evidence_records[1].status = DetectorStatus.INSUFFICIENT_DATA
+    await svc.run_cycle(owner_user_id=user, publish_events=False)
+    states = {a.instrument_key: a.lifecycle_state for a in await svc.list_alerts(owner_user_id=user)
+              if a.category == PolicyCategory.UNUSUAL_BUYING_ACTIVITY}
+    assert states == {"NASDAQ:AAPL": S.VALIDATING}
+    cold = svc.universe.get_state(str(user), "NASDAQ:COLD")
+    assert [d.detector_name for d in cold.detector_contributions] == ["volume_anomaly"]
+    assert "too little history" in cold.evidence.missing[0]
 
 
 async def test_old_data_never_alerts_and_closes_open_alerts() -> None:
