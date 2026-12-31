@@ -419,7 +419,7 @@ describe("Institutional Surveillance UI", () => {
     renderSurveillance();
 
     await waitFor(() => {
-      expect(screen.getByText("Institutional Activity Surveillance")).toBeInTheDocument();
+      expect(screen.getByText("Unusual buying and selling in your watchlist, with the evidence behind each result.")).toBeInTheDocument();
       expect(screen.getByText("HDFCBANK (NSE) — Unusual Buying Activity")).toBeInTheDocument();
     });
 
@@ -465,7 +465,7 @@ describe("Institutional Surveillance UI", () => {
     await waitFor(() => {
       expect(screen.getByText("Surveillance API Error")).toBeInTheDocument();
       expect(screen.getByText("No matching surveillance events")).toBeInTheDocument();
-      expect(screen.getByText("No priority stocks monitored")).toBeInTheDocument();
+      expect(screen.getByText("No stocks on the watchlist")).toBeInTheDocument();
     });
   });
 });

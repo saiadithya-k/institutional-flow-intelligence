@@ -174,3 +174,24 @@ async def test_agents_report_real_data_and_admit_when_there_is_none() -> None:
     assert res.outputs["patterns"][0]["instrument"] == "AAPL"
     assert (await data_agent.execute(inp)).outputs["instruments_with_flow_data"] == 1
     assert flow_agent.runtime_metrics.last_output["scores_reviewed"] == 3
+
+
+async def test_test_data_is_not_counted_as_market_history() -> None:
+    from sqlalchemy.dialects import postgresql
+
+    from app.backtesting.service import BacktestingService
+
+    seen: list[str] = []
+
+    class _Result:
+        def scalar_one(self) -> int:
+            return 0
+
+    class _Session:
+        async def execute(self, statement):  # noqa: ANN001, ANN202
+            seen.append(str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})))
+            return _Result()
+
+    coverage = await BacktestingService.get_instrument_coverage(None, session=_Session())  # type: ignore[arg-type]
+    assert coverage["genuine_historical_data_available"] is False
+    assert "SYNTHETIC" in seen[0] and "NOT" in seen[0]

@@ -18,6 +18,7 @@ from app.security.permissions import permissions_for_roles
 from app.security.schemas import AuthenticatedPrincipal
 from app.surveillance.enums import AlertLifecycleState as S
 from app.surveillance.enums import PolicyCategory
+from app.surveillance.evidence import find_patterns
 from app.surveillance.instrument_keys import key_matches
 from app.surveillance.models import SurveillanceAlert, SurveillanceStockState
 from app.surveillance.schemas import AlertPolicyUpdateRequest, SurveillancePreferenceUpdateRequest
@@ -181,7 +182,23 @@ async def test_evidence_separates_fact_from_inference_and_incidents_group_alerts
     assert any("trades with price" in m for m in ev.measured)
     assert "Whether large investors are involved" in ev.inferred
     assert "does not identify who traded" in ev.notice
-    assert any("3.60 against a normal level of 1.00" in w for w in ev.why)
+    assert any("unusual volume measured 3.60 against a normal level of 1.00" in w for w in ev.why)
+
+
+def test_evidence_on_both_sides_has_no_direction() -> None:
+    svc = _build_isolated_service()
+    for direction, confidence in (("BUY", 80.0), ("SELL", 78.0)):
+        _seed_instrument_signal(svc, instrument_key="NASDAQ:AAPL", direction=direction, confidence=confidence)
+    patterns = find_patterns(svc.validator.institutional_service.engine.list_candidates())
+    assert {p.direction.value for p in patterns} == {"NEUTRAL"}
+    assert len(patterns) == len({p.pattern for p in patterns}) == 2
+    assert patterns[0].label.endswith("on both sides")
+
+    svc = _build_isolated_service()
+    for direction, confidence in (("BUY", 90.0), ("SELL", 40.0)):  # One side is clearly stronger.
+        _seed_instrument_signal(svc, instrument_key="NASDAQ:AAPL", direction=direction, confidence=confidence)
+    patterns = find_patterns(svc.validator.institutional_service.engine.list_candidates())
+    assert {p.direction.value for p in patterns} == {"BUY"}
 
 
 async def test_scheduled_checks_are_saved_and_survive_a_restart() -> None:

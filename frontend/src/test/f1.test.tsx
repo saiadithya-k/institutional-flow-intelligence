@@ -265,7 +265,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
     fireEvent.change(searchInput, { target: { value: "agents" } });
     expect(await screen.findByText(/API Endpoint Directory/i)).toBeInTheDocument();
     fireEvent.keyDown(searchInput, { key: "Enter" });
-    expect(await screen.findByText(/Operational Agent Topology/i)).toBeInTheDocument();
+    expect(await screen.findByText(/what it last found/i)).toBeInTheDocument();
   });
 
   it("separates registry vs operational data coverage and filters Markets cleanly", async () => {
@@ -280,7 +280,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
   it("renders Agent topology and distinguishes lifecycle vs verified data", async () => {
     mockHealthyEndpoints();
     renderApp("/agents");
-    expect(await screen.findByText(/Operational Agent Topology & Telemetry/i)).toBeInTheDocument();
+    expect(await screen.findByText(/what it last found/i)).toBeInTheDocument();
     expect(await screen.findByText(/4 · Verified Market Data/i)).toBeInTheDocument();
     expect(await screen.findByText(/NO \(0 BARS\)/i)).toBeInTheDocument();
   });

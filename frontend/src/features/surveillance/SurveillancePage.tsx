@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ErrorState } from "@/components/ui/StatePanels";
 import { Tabs } from "@/components/ui/Tabs";
+import { ActivityMonitor } from "./ActivityMonitor";
 import { AlertCenterPanel } from "./AlertCenterPanel";
 import { AlertPreferencesPanel } from "./AlertPreferencesPanel";
 import { LiveSurveillanceFeed } from "./LiveSurveillanceFeed";
@@ -17,7 +18,7 @@ export const SurveillancePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialInstrument = searchParams.get("instrument");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(
-    initialInstrument ? "investigate" : "desk"
+    searchParams.get("view") === "alerts" ? "alerts" : initialInstrument ? "investigate" : "desk"
   );
   const [selectedInstrumentKey, setSelectedInstrumentKey] = useState<string | null>(
     initialInstrument
@@ -32,6 +33,7 @@ export const SurveillancePage: React.FC = () => {
     watchlistsQuery,
     feedQuery,
     alertsQuery,
+    incidentsQuery,
     statsQuery,
     policiesQuery,
     preferencesQuery,
@@ -44,6 +46,12 @@ export const SurveillancePage: React.FC = () => {
     updatePolicyMutation,
     fetchAlertHistory,
   } = useSurveillanceData(selectedInstrumentKey);
+
+  // The bell in the top bar links here while the page may already be open.
+  const requestedView = searchParams.get("view");
+  useEffect(() => {
+    if (requestedView === "alerts") setActiveTab("alerts");
+  }, [requestedView]);
 
   useEffect(() => {
     if (!selectedInstrumentKey && universeQuery.data?.items.length) {
@@ -117,30 +125,38 @@ export const SurveillancePage: React.FC = () => {
         activeTab={activeTab}
         onChange={(id) => setActiveTab(id as WorkspaceTab)}
         tabs={[
-          { id: "desk", label: "Surveillance Desk", count: feedQuery.data?.total ?? 0 },
-          { id: "alerts", label: "Alert Center", count: activeAlertsCount },
+          { id: "desk", label: "Monitor", count: universeQuery.data?.total ?? 0 },
+          { id: "alerts", label: "Alert center", count: activeAlertsCount },
           {
             id: "investigate",
-            label: "Stock Investigation",
-            count: universeQuery.data?.total ?? 0,
+            label: "Stock investigation",
           },
-          { id: "preferences", label: "Alert Preferences" },
+          { id: "preferences", label: "Alert preferences" },
         ]}
       />
 
       {activeTab === "desk" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-7">
+        <div className="space-y-4">
+          <ActivityMonitor
+            stocks={universeQuery.data?.items ?? []}
+            incidents={incidentsQuery.data?.items ?? []}
+            loading={universeQuery.isLoading}
+            selectedKey={selectedInstrumentKey}
+            onSelect={setSelectedInstrumentKey}
+            fetchHistory={fetchAlertHistory}
+            onAction={(args) => alertActionMutation.mutateAsync(args)}
+          />
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          <div className="xl:col-span-7">
             <LiveSurveillanceFeed
               items={feedQuery.data?.items ?? []}
               loading={feedQuery.isLoading}
               wsState={wsState}
-              lastProcessedAt={statusQuery.data?.last_processed_at}
               onSelectInstrument={handleInvestigate}
               onSelectAlert={handleSelectAlertById}
             />
           </div>
-          <div className="lg:col-span-5">
+          <div className="xl:col-span-5">
             <PriorityWatchlistPanel
               watchlists={watchlistsQuery.data?.items ?? []}
               loading={watchlistsQuery.isLoading}
@@ -149,9 +165,10 @@ export const SurveillancePage: React.FC = () => {
               }
               onAddStock={(args) => addWatchlistItemMutation.mutateAsync(args)}
               onRemoveStock={(args) => removeWatchlistItemMutation.mutateAsync(args)}
-              onInvestigate={handleInvestigate}
+              onInvestigate={setSelectedInstrumentKey}
             />
           </div>
+        </div>
         </div>
       )}
 
@@ -176,9 +193,6 @@ export const SurveillancePage: React.FC = () => {
       )}
 
       {/* Keep Alert Inspection Drawer reachable from Desk feed clicks too */}
-      {activeTab !== "alerts" && selectedAlert && (
-        <div className="hidden" aria-hidden="true" />
-      )}
       {activeTab !== "alerts" && selectedAlert && (
         <AlertCenterPanel
           alerts={[]}

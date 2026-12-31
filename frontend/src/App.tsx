@@ -1,7 +1,8 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/AppShell";
+import { LoadingSkeleton } from "@/components/ui/StatePanels";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { AuthProvider } from "@/features/auth/AuthContext";
 import { TopBarTelemetryProvider } from "@/components/layout/TopBarTelemetryContext";
@@ -23,6 +24,11 @@ import { PaperTradingPage } from "@/features/modules/PaperTradingPage";
 import { ProvidersPage } from "@/features/modules/ProvidersPage";
 import { RiskManagementPage } from "@/features/modules/RiskManagementPage";
 
+const IntelligencePage = lazy(() => import("@/features/intelligence/IntelligencePage"));
+const ValidationPage = lazy(() => import("@/features/research/ValidationPage"));
+
+const loaded = (page: React.ReactElement) => <Suspense fallback={<LoadingSkeleton lines={6} />}>{page}</Suspense>;
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -41,6 +47,8 @@ export const AppRoutes: React.FC = () => (
       <Route path="institutional-flow" element={<InstitutionalFlowPage />} />
       <Route path="order-blocks" element={<OrderBlocksPage />} />
       <Route path="surveillance" element={<SurveillancePage />} />
+      <Route path="intelligence" element={loaded(<IntelligencePage />)} />
+      <Route path="validation" element={loaded(<ValidationPage />)} />
       <Route path="multi-timeframe" element={<MultiTimeframePage />} />
       <Route path="agents" element={<AgentsPage />} />
       <Route path="monitoring" element={<MonitoringPage />} />

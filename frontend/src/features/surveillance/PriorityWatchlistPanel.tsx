@@ -79,12 +79,8 @@ export const PriorityWatchlistPanel: React.FC<PriorityWatchlistPanelProps> = ({
         <div className="flex items-center gap-2">
           <Star className="w-4 h-4 text-[#f19b65] fill-[#e07b42]/40" />
           <div>
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#f5f2ef]">
-              Priority Watchlist
-            </h2>
-            <p className="text-[11px] text-[#8c857e]">
-              Prioritizes monitoring cadence without altering flow scores
-            </p>
+            <h2 className="text-sm font-semibold text-[#f5f2ef]">Watchlist</h2>
+            <p className="text-[11px] text-[#8c857e]">Only these stocks are monitored</p>
           </div>
         </div>
         <div className="relative">
@@ -131,9 +127,9 @@ export const PriorityWatchlistPanel: React.FC<PriorityWatchlistPanelProps> = ({
           aria-label="Monitoring priority"
           className="px-2.5 py-1.5 text-xs rounded-lg bg-[#161311] border border-white/[0.1] text-[#f5f2ef] focus:outline-none focus:border-[#e07b42]"
         >
-          <option value={1}>P1 Critical</option>
-          <option value={2}>P2 High</option>
-          <option value={3}>P3 Normal</option>
+          <option value={1}>High priority</option>
+          <option value={2}>Medium priority</option>
+          <option value={3}>Low priority</option>
         </select>
         <Button type="submit" size="sm" disabled={mutating || !symbol.trim() || !activeWatchlist}>
           <Plus className="w-3.5 h-3.5" />
@@ -151,8 +147,8 @@ export const PriorityWatchlistPanel: React.FC<PriorityWatchlistPanelProps> = ({
         ) : items.length === 0 ? (
           <div className="p-5">
             <EmptyState
-              title="No priority stocks monitored"
-              description="Add symbols like HDFCBANK (NSE) or AAPL (NASDAQ) above to track them with higher scheduling priority."
+              title="No stocks on the watchlist"
+              description="Add a symbol above, for example AAPL on NASDAQ or HDFCBANK on NSE."
               kind="no_records"
             />
           </div>

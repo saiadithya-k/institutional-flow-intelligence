@@ -20,6 +20,15 @@ from app.surveillance.schemas import (
 TIMEFRAME_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 MIN_STALE_SECONDS = 3600
 
+_DETECTORS = {
+    "volume_anomaly": "unusual volume",
+    "value_anomaly": "unusual traded value",
+    "large_trade": "large trades",
+    "sustained_flow": "sustained pressure",
+    "repeated_activity": "repeated similar trades",
+    "accumulation_distribution": "accumulation or distribution",
+    "price_flow_divergence": "price and flow divergence",
+}
 _BASELINE_INPUTS = {"volume_surge", "volume_percentile"}
 
 INFERENCE_NOTICE = (
@@ -78,7 +87,24 @@ def find_patterns(candidates: list[InstitutionalActivityCandidateSchema]) -> lis
             add("ACCUMULATION", "Possible accumulation", SurveillanceDirection.BUY, cand.confidence_score, cand.timeframe)
         elif cand.candidate_type == CandidateType.POSSIBLE_DISTRIBUTION:
             add("DISTRIBUTION", "Possible distribution", SurveillanceDirection.SELL, cand.confidence_score, cand.timeframe)
-    return sorted(best.values(), key=lambda p: -p.confidence)
+    # Similar evidence on both sides says nothing about direction, so it is shown once and as two-sided.
+    opposite = {SurveillanceDirection.BUY: SurveillanceDirection.SELL, SurveillanceDirection.SELL: SurveillanceDirection.BUY}
+    twins = {"ACCUMULATION": "DISTRIBUTION", "DISTRIBUTION": "ACCUMULATION"}
+    out: dict[tuple[str, SurveillanceDirection], ActivityPatternItem] = {}
+    for (pattern, direction), item in best.items():
+        other = best.get((twins.get(pattern, pattern), opposite.get(direction, direction)))
+        if direction in opposite and other is not None:
+            if item.confidence <= other.confidence - 15:
+                continue  # The other side is clearly stronger.
+            if other.confidence > item.confidence - 15:
+                name = "TWO_SIDED_FLOW" if pattern in twins else pattern
+                label = "Both accumulation and distribution" if pattern in twins else f"{item.label} on both sides"
+                out[(name, SurveillanceDirection.NEUTRAL)] = item.model_copy(
+                    update={"pattern": name, "label": label, "direction": SurveillanceDirection.NEUTRAL}
+                )
+                continue
+        out[(pattern, direction)] = item
+    return sorted(out.values(), key=lambda p: -p.confidence)
 
 
 def _age_text(seconds: float) -> str:
@@ -172,21 +198,22 @@ def build_evidence_detail(
     why: list[str] = []
     if directional:
         side = "buying" if direction == SurveillanceDirection.BUY else "selling"
-        why.append(f"Flow strength for {side} is {activity_score:.0f} out of 100.")
+        level = "" if activity_score >= 50 else " That is low."
+        why.append(f"Flow strength for {side} is {activity_score:.0f} out of 100.{level}")
         for d in supporting[:3]:
-            text = d.detector_name.replace("_", " ")
+            text = _DETECTORS.get(d.detector_name, d.detector_name.replace("_", " "))
             if d.detector_name == "price_flow_divergence":
                 why.append("The price did not follow the flow: price and trades point in different directions.")
             elif d.observed_metric is not None and d.baseline_metric is not None:
-                why.append(f"The {text} detector measured {d.observed_metric:.2f} against a normal level of {d.baseline_metric:.2f}.")
+                why.append(f"The detector for {text} measured {d.observed_metric:.2f} against a normal level of {d.baseline_metric:.2f}.")
             else:
-                why.append(f"The {text} detector was triggered.")
+                why.append(f"The detector for {text} was triggered.")
         if agreeing:
             why.append(f"{len(agreeing)} timeframe{'s' if len(agreeing) != 1 else ''} agree: {', '.join(agreeing)}.")
         if persistence_windows >= 2:
             why.append(f"It lasted {persistence_windows} windows in a row.")
         if opposing:
-            why.append(f"Against it: {', '.join(d.detector_name.replace('_', ' ') for d in opposing[:3])}.")
+            why.append(f"Against it: {', '.join(_DETECTORS.get(d.detector_name, d.detector_name.replace('_', ' ')) for d in opposing[:3])}.")
         if against:
             why.append(f"These timeframes point the other way: {', '.join(against)}.")
     else:

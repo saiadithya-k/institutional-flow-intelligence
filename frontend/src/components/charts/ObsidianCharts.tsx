@@ -48,15 +48,6 @@ export const ObsidianAreaChart: React.FC<{
   if (points.length === 0) {
     return (
       <div className="h-[220px] rounded-xl bg-[#0e0c0b]/90 border border-white/[0.05] flex flex-col items-center justify-center text-center px-6 relative overflow-hidden">
-        <svg viewBox="0 0 600 120" className="w-full h-24 opacity-20 pointer-events-none" preserveAspectRatio="none">
-          <path
-            d="M0 95 L60 88 L120 75 L180 82 L240 60 L300 68 L360 45 L420 58 L480 42 L540 50 L600 30"
-            fill="none"
-            stroke="#e07b42"
-            strokeWidth="2"
-            strokeDasharray="4 4"
-          />
-        </svg>
         <p className="text-xs text-[#a89f96] mb-3">{emptyMessage}</p>
         {emptyAction}
       </div>

@@ -681,7 +681,7 @@ class InstitutionalSurveillanceService:
         if not states:
             notes.append("Your watchlist is empty. Add stocks to start surveillance.")
         if unavailable_count > 0:
-            notes.append(f"{unavailable_count} watchlist stock(s) have no usable data right now.")
+            notes.append(f"{unavailable_count} watchlist {'stock has' if unavailable_count == 1 else 'stocks have'} no trade data right now.")
 
         live_trading = bool(getattr(self.settings, "ENABLE_LIVE_TRADING", False))
         return SurveillanceStatusSchema(

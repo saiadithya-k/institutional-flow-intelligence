@@ -195,6 +195,20 @@ async def test_a_stock_without_data_gets_no_verdict(db) -> None:
         await s.rollback()
 
 
+async def test_debt_counts_when_a_company_reports_only_long_term_debt(db) -> None:
+    svc = StockIntelligenceService(policy_service=make_test_policy_service([]))
+    async with db.factory() as s:
+        symbol, cik, inst = await _seed_company(s)
+        db.made.append((cik, inst))
+        await s.execute(delete(SecXbrlFact).where(SecXbrlFact.cik == cik, SecXbrlFact.concept == "LongTermDebtCurrent"))
+        report = await svc.evaluate(
+            exchange="NASDAQ", symbol=symbol, session=s, owner_user_id=uuid4(), is_owner=True
+        )
+        assert report.key_metrics["DEBT_TO_EQUITY"] == 0.2222  # 200 / 900
+        assert "The share price was not judged" in report.summary
+        await s.rollback()
+
+
 def _finding(role: SpecialistRole, score: float | None, confidence: float = 80, flags=()) -> SpecialistFinding:
     stance = Stance.NO_OPINION if score is None else Stance.FAVOURABLE if score >= 20 else Stance.UNFAVOURABLE if score <= -20 else Stance.NEUTRAL
     point = EvidencePoint(text=f"{role} point", effect=(score or 0) / 100, max_effect=1, kind=EvidenceKind.MEASURED, source="t")
@@ -215,7 +229,7 @@ def test_the_jury_reports_disagreement_and_lowers_its_confidence() -> None:
 
     # Strong trading activity alone can never make a verdict.
     alone = deliberate([_finding(r, 100 if r == R.INSTITUTIONAL_ACTIVITY else None) for r in R])
-    assert alone.verdict == Verdict.NOT_ENOUGH_EVIDENCE
+    assert alone.verdict == Verdict.NOT_ENOUGH_EVIDENCE and alone.score is None
     flagged = deliberate([_finding(r, 60, flags=["Accounts withdrawn."] if r == R.FORENSIC_RISK else ()) for r in R])
     assert flagged.verdict == Verdict.MIXED
 

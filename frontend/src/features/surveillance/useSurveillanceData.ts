@@ -8,6 +8,7 @@ import {
   StockInvestigationResponse,
   SurveillanceAlert,
   SurveillanceFeedItem,
+  SurveillanceIncident,
   SurveillancePreference,
   SurveillanceStatusResponse,
   SurveillanceStockState,
@@ -53,6 +54,13 @@ export function useSurveillanceData(selectedInstrumentKey: string | null) {
     queryKey: ["surveillance", "alerts"],
     queryFn: ({ signal }) =>
       apiRequest<{ items: SurveillanceAlert[]; total: number }>("/alerts?page_size=100", { signal }),
+    refetchInterval: 10000,
+  });
+
+  const incidentsQuery = useQuery({
+    queryKey: ["surveillance", "incidents"],
+    queryFn: ({ signal }) =>
+      apiRequest<{ items: SurveillanceIncident[]; total: number }>("/surveillance/incidents", { signal }),
     refetchInterval: 10000,
   });
 
@@ -248,6 +256,7 @@ export function useSurveillanceData(selectedInstrumentKey: string | null) {
     watchlistsQuery,
     feedQuery,
     alertsQuery,
+    incidentsQuery,
     statsQuery,
     policiesQuery,
     preferencesQuery,

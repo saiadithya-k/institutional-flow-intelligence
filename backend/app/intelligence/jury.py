@@ -65,6 +65,7 @@ def deliberate(findings: list[SpecialistFinding]) -> JuryResult:
         verdict = Verdict.MIXED
     if red_flags and verdict == Verdict.FAVOURABLE:
         verdict = Verdict.MIXED
+    shown_score = None if verdict == Verdict.NOT_ENOUGH_EVIDENCE else round(score, 1)
 
     pros = sorted((f for f in voters if f.score >= STRONG), key=lambda f: -power[f.role] * f.score)
     cons = sorted((f for f in voters if f.score <= -STRONG), key=lambda f: power[f.role] * f.score)
@@ -79,7 +80,7 @@ def deliberate(findings: list[SpecialistFinding]) -> JuryResult:
     against = cons if score >= 0 else pros
     dissent = f"{against[0].title} disagrees most: {_top(against[0], -1 if score >= 0 else 1)}" if against else None
     return JuryResult(
-        verdict, round(score, 1), confidence, coverage, _summary(verdict, voters, pros, cons, red_flags, len(findings)),
+        verdict, shown_score, confidence, coverage, _summary(verdict, voters, pros, cons, red_flags, findings),
         conflicts, dissent, red_flags, missing,
     )
 
@@ -92,7 +93,7 @@ def _top(f: SpecialistFinding, sign: int) -> str:
 
 def _summary(
     verdict: Verdict, voters: list[SpecialistFinding], pros: list[SpecialistFinding],
-    cons: list[SpecialistFinding], red_flags: list[str], total: int,
+    cons: list[SpecialistFinding], red_flags: list[str], findings: list[SpecialistFinding],
 ) -> str:
     lead = {
         Verdict.FAVOURABLE: "The evidence is mostly favourable.",
@@ -100,11 +101,13 @@ def _summary(
         Verdict.MIXED: "The evidence is mixed.",
         Verdict.NOT_ENOUGH_EVIDENCE: "There is not enough evidence for a verdict.",
     }[verdict]
-    parts = [lead, f"{len(voters)} of {total} specialists had enough evidence to judge."]
+    parts = [lead, f"{len(voters)} of {len(findings)} specialists had enough evidence to judge."]
     if pros:
         parts.append(f"Strongest: {', '.join(f.title.lower() for f in pros[:3])}.")
     if cons:
         parts.append(f"Weakest: {', '.join(f.title.lower() for f in cons[:3])}.")
+    if verdict != Verdict.NOT_ENOUGH_EVIDENCE and SpecialistRole.VALUATION_CAPITAL not in {f.role for f in voters}:
+        parts.append("The share price was not judged, so this does not say whether the stock is cheap or expensive.")
     if red_flags:
         parts.append(f"Red flag: {red_flags[0]}")
     return " ".join(parts)

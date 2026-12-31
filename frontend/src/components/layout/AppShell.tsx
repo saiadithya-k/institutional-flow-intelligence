@@ -21,6 +21,8 @@ import { StatusIndicator, StatusTone } from "@/components/ui/StatusIndicator";
 import { ErrorState } from "@/components/ui/StatePanels";
 import { useAuth } from "@/features/auth/AuthContext";
 import { PageTransition } from "@/lib/motion";
+import { SurveillanceIncident } from "@/features/surveillance/types";
+import { sentence } from "@/lib/labels";
 import { apiRequest } from "@/services/apiClient";
 import { InstrumentListResponse, MonitoringHealthResponse, PlatformHealthResponse } from "@/types/api";
 
@@ -92,6 +94,18 @@ export const AppShell: React.FC = () => {
     refetchInterval: 30_000,
     retry: 1,
   });
+
+  const canSeeAlerts = hasPermission("flow.read");
+  const incidentsQuery = useQuery({
+    queryKey: ["surveillance", "incidents"],
+    queryFn: ({ signal }) =>
+      apiRequest<{ items?: SurveillanceIncident[] }>("/surveillance/incidents", { signal }),
+    refetchInterval: 20_000,
+    enabled: canSeeAlerts,
+    retry: 1,
+  });
+  const openIncidents = incidentsQuery.data?.items ?? [];
+  const unreadIncidents = openIncidents.filter((i) => i.unread_count > 0).length;
 
   const trimmedQuery = searchQuery.trim();
   const instrumentSearchQ = useQuery({
@@ -413,14 +427,49 @@ export const AppShell: React.FC = () => {
                   className="relative h-9 w-9 rounded-lg bg-[#141210] border border-[#26201a] hover:border-[#e07b42]/40 flex items-center justify-center text-[#b5ada5] hover:text-white transition-colors"
                 >
                   <Bell className="w-3.5 h-3.5" />
-                  {warningCount > 0 && (
-                    <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#fbbf24] ring-2 ring-[#141210]" />
+                  {unreadIncidents > 0 ? (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#e07b42] text-[10px] font-semibold text-white leading-4 text-center tabular-nums">
+                      {unreadIncidents}
+                    </span>
+                  ) : (
+                    warningCount > 0 && (
+                      <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#fbbf24] ring-2 ring-[#141210]" />
+                    )
                   )}
                 </button>
                 {notifOpen && (
                   <div className="absolute right-0 mt-2 w-80 terminal-panel p-4 shadow-2xl z-30 animate-panel-enter space-y-2.5">
+                    {canSeeAlerts && (
+                      <div className="pb-3 mb-1 border-b border-white/[0.07] space-y-1.5">
+                        <p className="text-xs font-semibold text-[#f5f2ef]">Activity alerts</p>
+                        {openIncidents.length === 0 ? (
+                          <p className="text-xs text-[#9c948c]">No open alerts in your watchlist.</p>
+                        ) : (
+                          openIncidents.slice(0, 5).map((i) => (
+                            <button
+                              key={i.incident_key}
+                              type="button"
+                              onClick={() => {
+                                setNotifOpen(false);
+                                navigate("/surveillance?view=alerts");
+                              }}
+                              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 -mx-2 rounded-lg text-xs hover:bg-white/[0.05]"
+                            >
+                              <span className="flex items-center gap-2">
+                                <span className={`w-1.5 h-1.5 rounded-full ${i.unread_count > 0 ? "bg-[#e07b42]" : "bg-white/20"}`} />
+                                <span className="font-semibold text-[#f5f2ef]">{i.symbol}</span>
+                                <span className={i.direction === "SELL" ? "text-[#f26b6b]" : "text-[#3ee08f]"}>
+                                  {i.direction === "SELL" ? "Selling" : i.direction === "BUY" ? "Buying" : "Activity"}
+                                </span>
+                              </span>
+                              <span className="text-[#9c948c]">{sentence(i.lifecycle_state)}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold text-[#f5f2ef]">Runtime Diagnostics</p>
+                      <p className="text-xs font-semibold text-[#f5f2ef]">System</p>
                       <span className="text-[10px] font-mono text-[#8c857e]">
                         {monHealthQuery.data?.processing_status?.toUpperCase() ?? "UNKNOWN"}
                       </span>
@@ -428,7 +477,7 @@ export const AppShell: React.FC = () => {
                     {healthQuery.isError ? (
                       <p className="text-xs text-[#f26b6b]">Backend API unreachable.</p>
                     ) : warnings.length === 0 ? (
-                      <p className="text-xs text-[#3ee08f]">No active pipeline warnings or alerts.</p>
+                      <p className="text-xs text-[#3ee08f]">No system warnings.</p>
                     ) : (
                       <ul className="space-y-1.5">
                         {warnings.map((w) => (
@@ -450,7 +499,7 @@ export const AppShell: React.FC = () => {
                       }}
                       className="text-[11px] text-[#f19b65] hover:underline"
                     >
-                      Inspect in Pipeline Monitoring →
+                      Open Pipeline Monitoring
                     </button>
                   </div>
                 )}

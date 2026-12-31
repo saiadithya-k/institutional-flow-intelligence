@@ -116,7 +116,9 @@ def build_fact_inputs(rows: Iterable[SecXbrlFact], *, instrument_id: int, as_of:
             total = found["LONG_TERM_DEBT"].value + (
                 found["SHORT_TERM_DEBT"].value if "SHORT_TERM_DEBT" in found else Decimal("0")
             )
-            out.append(_fact("TOTAL_DEBT", total, found["LONG_TERM_DEBT"], instrument_id, kind, start, end))
+            derived = _fact("TOTAL_DEBT", total, found["LONG_TERM_DEBT"], instrument_id, kind, start, end)
+            # Not a stored fact. With the same id as the long-term debt it would be dropped as a duplicate.
+            out.append(derived.model_copy(update={"fact_id": -derived.fact_id}))
     return out
 
 
