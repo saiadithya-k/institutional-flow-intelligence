@@ -18,6 +18,7 @@ from app.market_data.api.flow_routes import router as flow_router
 from app.market_data.api.flow_strength_routes import router as flow_strength_router
 from app.market_data.api.institutional_routes import router as institutional_router
 from app.market_data.api.leaderboard_routes import router as leaderboard_router
+from app.market_data.api.live_quotes_routes import router as live_quotes_router
 from app.market_data.api.orchestration_routes import router as orchestration_router
 from app.market_data.api.provider_routes import router as equity_providers_router
 from app.market_data.api.quality_routes import router as quality_router
@@ -58,6 +59,7 @@ api_v1_router.include_router(replay_router, dependencies=_MONITORING_DEP)
 # Market data & provider routes
 api_v1_router.include_router(instruments_router, dependencies=_MARKET_DEP)
 api_v1_router.include_router(binance_market_data_router, dependencies=_MARKET_DEP)
+api_v1_router.include_router(live_quotes_router, dependencies=_MARKET_DEP)
 api_v1_router.include_router(equity_providers_router, dependencies=_MARKET_DEP)
 api_v1_router.include_router(fx_router, dependencies=_MARKET_DEP)
 api_v1_router.include_router(sec_router, dependencies=_MARKET_DEP)

@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     DISCOVERY_DEFAULT_PAGE_SIZE: int = Field(default=100, ge=1, le=5000)
     DISCOVERY_MAX_BATCH_SIZE: int = Field(default=5000, ge=1, le=50000)
     DISABLED_PROVIDERS: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # Providers whose terms the owner has read and accepted for this use: BINANCE, ALPACA.
+    # Providers whose terms the owner has read and accepted for this use: BINANCE, ALPACA, UPSTOX.
     # Leave it empty until then. A provider that is not listed stays blocked.
     ACCEPTED_PROVIDER_TERMS: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # Add the starter list of exchanges, stocks, coins and sectors at startup if it is missing.
@@ -237,9 +237,9 @@ class Settings(BaseSettings):
         """Parse ACCEPTED_PROVIDER_TERMS and reject names it does not apply to."""
         items = value.split(",") if isinstance(value, str) else list(value or [])
         codes = [str(p).strip().upper() for p in items if str(p).strip()]
-        unknown = sorted(set(codes) - {"BINANCE", "ALPACA"})
+        unknown = sorted(set(codes) - {"BINANCE", "ALPACA", "UPSTOX"})
         if unknown:
-            raise ValueError(f"ACCEPTED_PROVIDER_TERMS supports only BINANCE and ALPACA, not {unknown}.")
+            raise ValueError(f"ACCEPTED_PROVIDER_TERMS supports only BINANCE, ALPACA and UPSTOX, not {unknown}.")
         return codes
 
     @field_validator("BINANCE_INITIAL_SYMBOLS", mode="before")

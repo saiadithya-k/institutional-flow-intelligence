@@ -52,6 +52,7 @@ from app.market_data.scheduler.service import WindowSchedulerService
 from app.market_data.signals.schemas import FlowSignalRecord
 from app.market_data.signals.service import InstitutionalFlowSignalService
 from app.market_data.providers.upstox.provider import UpstoxProvider
+from app.market_data.quotes.service import LiveQuoteService
 from app.market_data.providers.upstox.websocket import UpstoxWebSocketManager
 from app.market_data.quality.quality_engine import MarketDataQualityEngine
 
@@ -154,6 +155,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.entitlement_registry = entitlement_registry
     app.state.data_access_policy_service = data_access_policy_service
     app.state.upstox_provider = upstox_provider
+    app.state.live_quote_service = LiveQuoteService(
+        settings=settings,
+        policy_service=data_access_policy_service,
+        session_factory=db_session_factory,
+        upstox_client=upstox_provider.client,
+        alpaca_client=alpaca_provider.client,
+    )
     app.state.upstox_ws_manager = upstox_ws_manager
     app.state.quality_engine = MarketDataQualityEngine()
     app.state.trade_flow_service = TradeFlowClassificationService(

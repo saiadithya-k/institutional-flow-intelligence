@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/AuthContext";
+import { useLiveQuotes } from "@/features/markets/useLiveQuotes";
 import { apiRequest } from "@/services/apiClient";
 import {
   AlpacaIngestionResponse,
@@ -57,10 +58,10 @@ const INDEX_SEED: Array<{ symbol: string; querySymbol: string; exchange: string 
   { symbol: "NIFTY 50", querySymbol: "NIFTY 50", exchange: "NSE" },
   { symbol: "BANKNIFTY", querySymbol: "BANKNIFTY", exchange: "NSE" },
   { symbol: "SENSEX", querySymbol: "SENSEX", exchange: "BSE" },
-  { symbol: "S&P 500", querySymbol: "SPY", exchange: "NYSE" },
-  { symbol: "NASDAQ", querySymbol: "QQQ", exchange: "NASDAQ" },
-  { symbol: "DOW", querySymbol: "DIA", exchange: "NYSE" },
-  { symbol: "VIX", querySymbol: "VIX", exchange: "US" },
+  { symbol: "S&P 500 (SPY)", querySymbol: "SPY", exchange: "NYSE" },
+  { symbol: "NASDAQ 100 (QQQ)", querySymbol: "QQQ", exchange: "NASDAQ" },
+  { symbol: "DOW (DIA)", querySymbol: "DIA", exchange: "NYSE" },
+  { symbol: "INDIA VIX", querySymbol: "INDIA VIX", exchange: "NSE" },
 ];
 
 const CRYPTO_DEFAULTS: Array<{ symbol: string; querySymbol: string }> = [
@@ -192,6 +193,12 @@ export function useMarketTickerData() {
     refetchInterval: 30_000,
   });
 
+  const liveQuotesQ = useLiveQuotes();
+  const quoteBySymbol = useMemo(
+    () => new Map((liveQuotesQ.data?.items ?? []).map((q) => [q.symbol, q])),
+    [liveQuotesQ.data?.items]
+  );
+
   // Only query /market-data/candles if genuine persisted candles exist in TimescaleDB
   const binanceCandlesCount = binanceIngestionQ.data?.stored_candles_total ?? 0;
   const binanceSymbols = useMemo(() => {
@@ -254,7 +261,7 @@ export function useMarketTickerData() {
 
   const aggregateStatus: TickerFeedStatus = useMemo(() => {
     if (healthQ.isError) return "UNAVAILABLE";
-    if (binanceConnected || tdConnected) return "LIVE";
+    if (binanceConnected || tdConnected || liveQuotesQ.data?.items?.some((q) => q.status === "LIVE")) return "LIVE";
     if (alpacaConnected) return "DELAYED"; // Alpaca Basic uses IEX feed (15m delayed historical)
     const anyStoredCandles =
       (binanceIngestionQ.data?.stored_candles_total ?? 0) > 0 ||
@@ -266,6 +273,7 @@ export function useMarketTickerData() {
     return "OFFLINE";
   }, [
     healthQ.isError,
+    liveQuotesQ.data?.items,
     binanceConnected,
     tdConnected,
     alpacaConnected,
@@ -283,19 +291,26 @@ export function useMarketTickerData() {
     const defaultStatus: TickerFeedStatus = backendOffline ? "UNAVAILABLE" : "OFFLINE";
 
     // 1. All Indices first
-    const indexItems: TickerInstrumentItem[] = INDEX_SEED.map((idx) => ({
+    const indexItems: TickerInstrumentItem[] = INDEX_SEED.map((idx) => {
+      const quote = quoteBySymbol.get(idx.querySymbol);
+      return {
       id: `index-${idx.symbol}`,
       symbol: idx.symbol,
       querySymbol: idx.querySymbol,
       category: "INDEX",
       exchange: idx.exchange,
-      price: null,
-      changePct: null,
+      price: quote?.price ?? null,
+      changePct: quote?.change_pct ?? null,
       priceDecimals: 2,
-      status: defaultStatus,
-      sourceNote: backendOffline ? "Backend unreachable" : "Index spot feed not ingested",
-      targetPath: `/markets?search=${encodeURIComponent(idx.symbol)}`,
-    }));
+      status: quote ? (quote.status === "LIVE" ? "LIVE" : "HISTORICAL") : defaultStatus,
+      sourceNote: backendOffline
+        ? "Backend unreachable"
+        : quote
+          ? `${quote.kind === "INDEX_FUND" ? "Price of a fund that follows the index" : "Index value"} from ${quote.source}`
+          : "No price source. See Live prices on the Markets page",
+      targetPath: "/markets",
+      };
+    });
 
     // 2. Bitcoin & Major Crypto (from Binance Spot)
     const cryptoStatus: TickerFeedStatus = backendOffline
@@ -366,20 +381,27 @@ export function useMarketTickerData() {
       const clean = sym.trim().toUpperCase();
       if (!clean || seenEquities.has(clean)) return;
       seenEquities.add(clean);
+      const found = quoteBySymbol.get(clean);
+      const quote = found?.kind === "STOCK" ? found : undefined;
       equityItems.push({
         id: `eq-${clean}`,
         symbol: clean,
         querySymbol: clean,
         category: "EQUITY",
         exchange,
-        price: null,
-        changePct: null,
+        price: quote?.price ?? null,
+        changePct: quote?.change_pct ?? null,
         priceDecimals: 2,
-        status,
-        sourceNote,
+        status: quote ? (quote.status === "LIVE" ? "LIVE" : "HISTORICAL") : status,
+        sourceNote: quote ? `Price from ${quote.source}` : sourceNote,
         targetPath: canReadFlow ? `/order-blocks?symbol=${encodeURIComponent(clean)}` : `/markets?search=${encodeURIComponent(clean)}`,
       });
     };
+
+    // Stocks that have a price come first.
+    for (const quote of (liveQuotesQ.data?.items ?? []).filter((q) => q.kind === "STOCK").slice(0, 60)) {
+      addEquity(quote.symbol, quote.exchange, `Price from ${quote.source}`, defaultStatus);
+    }
 
     // 4a. High-strength/high-volume institutional flow stocks first (sorted by max strength)
     const strengthItems = Array.isArray(flowStrengthQ.data?.items) ? flowStrengthQ.data.items : [];
@@ -462,6 +484,8 @@ export function useMarketTickerData() {
     alpacaConnected,
     instrumentsQ.data?.items,
     canReadFlow,
+    quoteBySymbol,
+    liveQuotesQ.data?.items,
   ]);
 
   return {

@@ -55,7 +55,7 @@ Migrations `0030` to `0032` only add a column and tables. Going back to `0029` a
 
 ## Known gaps
 
-- NSE and BSE need a licensed feed of single trades. Upstox updates are not trades.
+- NSE and BSE prices come from Upstox and are shown only. Buying and selling pressure needs a licensed feed of single trades.
 - The realized profit in paper trading still leaves out the entry fee.
 - Details of Form 4 and 13D filings load only through the manual ownership sync.
 - Documents extracted as evidence are kept in memory only.

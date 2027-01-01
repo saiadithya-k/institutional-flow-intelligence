@@ -135,6 +135,19 @@ Single trades are not in the backups. The results calculated from them are.
 
 The terms are for personal use, so Binance candles and trades are shown only to the administrator. Candles are updated every minute; the first start loads 30 days. Single trades are deleted after `TRADE_KEEP_DAYS` (2 by default), because the five coins alone can add several GB a day.
 
+## Live prices
+
+The **Live prices** section on the Markets page and the top bar show the latest Indian and US prices. Only the administrator sees them, and they are not saved.
+
+| Source | Shows | Needs |
+| --- | --- | --- |
+| Upstox | NSE and BSE stocks, NIFTY 50, BANKNIFTY, SENSEX, India VIX | Analytics token, `UPSTOX_ENABLED=true` |
+| Alpaca (IEX) | US stocks, and the funds SPY, QQQ and DIA in place of the US indices | API key and secret, `ALPACA_ENABLED=true` |
+
+Read the terms ([Upstox](https://upstox.com/developer/api-documentation/api-usage-policy/), [Alpaca](https://alpaca.markets/terms-and-conditions)). If you accept them, add the names to `ACCEPTED_PROVIDER_TERMS`, for example `BINANCE,UPSTOX,ALPACA`, and run `docker compose up -d backend`.
+
+These are prices, not trades, so they are never used to measure buying or selling pressure. Stocks on your watchlist are included. A price shows as live only if the market traded in the last 20 minutes.
+
 ## Company filings
 
 Set `SEC_EDGAR_ENABLED=true`, and set `SEC_EDGAR_USER_AGENT` (a name for your app) and `SEC_EDGAR_CONTACT_EMAIL`. The SEC receives both with each request. IFI then loads new filings of the US stocks in its list once a day.

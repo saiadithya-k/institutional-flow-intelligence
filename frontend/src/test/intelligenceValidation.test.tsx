@@ -289,3 +289,37 @@ describe("Institutional Flow with live data", () => {
     expect(screen.queryByText(/38 Cr/)).not.toBeInTheDocument();
   });
 });
+
+describe("Live prices", () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  const quote = { exchange: "NSE", currency: "INR", as_of: null, status: "LIVE", source: "UPSTOX" };
+  const quotes = {
+    items: [
+      { ...quote, symbol: "NIFTY 50", name: "NIFTY 50", kind: "INDEX", price: 25250, change: 250, change_pct: 1 },
+      { ...quote, symbol: "TCS", name: "Tata Consultancy Services", kind: "STOCK", price: 3960, change: -40, change_pct: -1 },
+    ],
+    sources: [
+      { provider: "UPSTOX", covers: "Indian stocks and indices", state: "OK", message: "" },
+      { provider: "ALPACA", covers: "US stocks and index funds", state: "OFF", message: "Set ALPACA_ENABLED=true in .env." },
+    ],
+  };
+
+  it("shows Indian prices to the owner and says what US prices still need", async () => {
+    open("/markets", [["/auth/me", { body: { ...USER, is_super_admin: true } }], ["/market-data/quotes/latest", { body: quotes }]]);
+    const section = await screen.findByRole("region", { name: "Live prices" });
+    expect(await within(section).findByText("25,250.00")).toBeInTheDocument();
+    expect(within(section).getByText("₹3,960.00")).toBeInTheDocument();
+    expect(within(section).getByText("-1.00%")).toBeInTheDocument();
+    expect(within(section).getByText(/US stocks and index funds: Set ALPACA_ENABLED=true/)).toBeInTheDocument();
+    const ticker = screen.getByTestId("live-market-ticker");
+    expect(within(ticker).getAllByText("25,250.00").length).toBeGreaterThan(0);
+  });
+
+  it("does not load or show prices for other roles", async () => {
+    const calls = open("/markets", []);
+    expect(await screen.findByText("analyst")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Live prices" })).not.toBeInTheDocument();
+    expect(calls.some((c) => c.includes("/quotes/latest"))).toBe(false);
+  });
+});
