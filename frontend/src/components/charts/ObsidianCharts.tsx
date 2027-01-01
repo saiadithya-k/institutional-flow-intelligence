@@ -266,10 +266,10 @@ export const ObsidianBarChart: React.FC<{
 
   return (
     <div className="h-[175px] flex items-end justify-between gap-2.5 pt-3">
-      {bars.map((bar) => {
+      {bars.map((bar, barIndex) => {
         const pct = bar.value === 0 ? 6 : Math.max(18, Math.round((bar.value / maxV) * 100));
         return (
-          <div key={bar.label} className="flex-1 flex flex-col items-center h-full justify-end min-w-0">
+          <div key={`${bar.label}-${barIndex}`} className="flex-1 flex flex-col items-center h-full justify-end min-w-0">
             <span
               className={`mb-2 text-[10px] tabular-nums px-2.5 py-0.5 rounded-full whitespace-nowrap transition-all ${
                 bar.highlight

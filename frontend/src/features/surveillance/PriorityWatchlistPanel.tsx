@@ -3,6 +3,7 @@ import { BellRing, Plus, Search, Star, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, LoadingSkeleton } from "@/components/ui/StatePanels";
+import { directionText } from "./EvidenceView";
 import { SurveillanceWatchlist } from "./types";
 
 interface PriorityWatchlistPanelProps {
@@ -38,7 +39,8 @@ export const PriorityWatchlistPanel: React.FC<PriorityWatchlistPanelProps> = ({
   onRemoveStock,
   onInvestigate,
 }) => {
-  const activeWatchlist = watchlists[0] ?? null;
+  // The stocks you add must go into your own list, not into a team list that happens to come first.
+  const activeWatchlist = watchlists.find((w) => w.access_scope === "PERSONAL") ?? watchlists[0] ?? null;
   const [symbol, setSymbol] = useState("");
   const [exchange, setExchange] = useState("NSE");
   const [priorityLevel, setPriorityLevel] = useState(1);
@@ -185,7 +187,7 @@ export const PriorityWatchlistPanel: React.FC<PriorityWatchlistPanelProps> = ({
                 </button>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <Badge tone={dirTone}>{item.direction}</Badge>
+                  <Badge tone={dirTone}>{directionText(item.direction)}</Badge>
                   {item.active_alert_count > 0 && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e07b42]/15 border border-[#e07b42]/30 text-[10px] font-semibold text-[#f19b65] tabular-nums">
                       <BellRing className="w-3 h-3" />

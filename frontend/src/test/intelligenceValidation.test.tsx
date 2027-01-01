@@ -7,6 +7,7 @@ import { ToastProvider } from "@/components/ui/ToastProvider";
 import { TopBarTelemetryProvider } from "@/components/layout/TopBarTelemetryContext";
 import { AuthProvider } from "@/features/auth/AuthContext";
 import { AppRoutes } from "@/App";
+import { setAuthTokens } from "@/services/apiClient";
 
 type Reply = { status?: number; body: unknown };
 
@@ -15,7 +16,11 @@ const USER = {
   roles: ["ANALYST"], permissions: ["market.read", "flow.read", "fundamentals.read", "backtesting.read"],
 };
 
-function open(path: string, replies: Array<[string, Reply | ((method: string) => Reply)]>) {
+function open(
+  path: string,
+  replies: Array<[string, Reply | ((method: string) => Reply)]>,
+  Wrapper: React.ElementType = React.Fragment
+) {
   const calls: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -31,6 +36,7 @@ function open(path: string, replies: Array<[string, Reply | ((method: string) =>
     return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
   });
   render(
+    <Wrapper>
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <ToastProvider>
         <AuthProvider>
@@ -42,6 +48,7 @@ function open(path: string, replies: Array<[string, Reply | ((method: string) =>
         </AuthProvider>
       </ToastProvider>
     </QueryClientProvider>
+    </Wrapper>
   );
   return calls;
 }
@@ -247,9 +254,38 @@ describe("Login", () => {
     expect(await screen.findByRole("button", { name: "Sign In to Terminal" })).toBeInTheDocument();
   });
 
+  it("uses the saved login only once when React mounts twice", async () => {
+    sessionStorage.setItem("ifi_refresh_token", "saved");
+    const pair = { access_token: "a", refresh_token: "next", token_type: "bearer", expires_in_seconds: 900 };
+    const calls = open("/", [["/auth/refresh", { body: pair }]], React.StrictMode);
+    expect(await screen.findByText("analyst")).toBeInTheDocument();
+    expect(calls.filter((c) => c.includes("/auth/refresh"))).toHaveLength(1);
+    setAuthTokens(null);
+  });
+
   it("does not ask for a login when the server only has a problem", async () => {
     open("/backtesting", [["/", { status: 503, body: { error: { code: "DOWN", message: "Starting." } } }]]);
     expect(await screen.findByRole("button", { name: "Notifications" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sign In to Terminal" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Institutional Flow with live data", () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it("names each stock and counts only the timeframes that really agree", async () => {
+    const row = (timeframe: string, buying: number, selling: number) => ({
+      provider_instrument_key: "BTCUSDT", exchange: "BINANCE", market: "CRYPTO", timeframe,
+      buying_strength: buying, selling_strength: selling, evidence_confidence: 60, score_status: "READY",
+      window_end: "2027-01-01T05:40:00Z",
+    });
+    open("/institutional-flow", [
+      ["/market-flow/strength?timeframe=", { body: { items: [row("5m", 12, 38)], total: 1 } }],
+      ["/market-flow/strength?page=", { body: { items: [row("1m", 5, 30), row("5m", 12, 38), row("15m", 40, 10)], total: 3 } }],
+    ]);
+    expect(await screen.findByRole("button", { name: "BTCUSDT Weak sell pressure 2/5 TF" })).toBeInTheDocument();
+    expect(screen.queryByText(/UNKNOWN/)).not.toBeInTheDocument();
+    expect(screen.queryByText("15:30")).not.toBeInTheDocument();
+    expect(screen.queryByText(/38 Cr/)).not.toBeInTheDocument();
   });
 });

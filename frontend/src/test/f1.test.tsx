@@ -302,7 +302,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
   it("sends paper orders without a price and shows the server's price", async () => {
     const sent: Array<Record<string, unknown>> = [];
     mockHealthyEndpoints();
-    const base = globalThis.fetch;
+    const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/paper/orders")) {
@@ -327,7 +327,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
   it("lists waiting paper orders and cancels one", async () => {
     let cancelled = 0;
     mockHealthyEndpoints();
-    const base = globalThis.fetch;
+    const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });

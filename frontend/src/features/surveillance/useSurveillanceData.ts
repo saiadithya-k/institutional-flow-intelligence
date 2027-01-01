@@ -24,7 +24,7 @@ export function useSurveillanceData(selectedInstrumentKey: string | null) {
 
   const statusQuery = useQuery({
     queryKey: ["surveillance", "status"],
-    queryFn: ({ signal }) => apiRequest<SurveillanceStatusResponse>("/surveillance/status", { signal }),
+    queryFn: ({ signal }) => apiRequest<SurveillanceStatusResponse>("/surveillance/status?mine=true", { signal }),
     refetchInterval: 15000,
   });
 
@@ -40,7 +40,7 @@ export function useSurveillanceData(selectedInstrumentKey: string | null) {
   const watchlistsQuery = useQuery({
     queryKey: ["surveillance", "watchlists"],
     queryFn: ({ signal }) =>
-      apiRequest<{ items: SurveillanceWatchlist[]; total: number }>("/surveillance/watchlists", { signal }),
+      apiRequest<{ items: SurveillanceWatchlist[]; total: number }>("/surveillance/watchlists?mine=true", { signal }),
   });
 
   const feedQuery = useQuery({
@@ -53,7 +53,7 @@ export function useSurveillanceData(selectedInstrumentKey: string | null) {
   const alertsQuery = useQuery({
     queryKey: ["surveillance", "alerts"],
     queryFn: ({ signal }) =>
-      apiRequest<{ items: SurveillanceAlert[]; total: number }>("/alerts?page_size=100", { signal }),
+      apiRequest<{ items: SurveillanceAlert[]; total: number }>("/alerts?page_size=100&mine=true", { signal }),
     refetchInterval: 10000,
   });
 
@@ -66,7 +66,7 @@ export function useSurveillanceData(selectedInstrumentKey: string | null) {
 
   const statsQuery = useQuery({
     queryKey: ["surveillance", "alert-stats"],
-    queryFn: ({ signal }) => apiRequest<AlertStats>("/alerts/stats", { signal }),
+    queryFn: ({ signal }) => apiRequest<AlertStats>("/alerts/stats?mine=true", { signal }),
     refetchInterval: 10000,
   });
 

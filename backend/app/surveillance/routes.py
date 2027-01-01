@@ -62,13 +62,14 @@ def _is_admin(principal: AuthenticatedPrincipal) -> bool:
 @surveillance_router.get("/status", summary="Institutional surveillance engine health and counters")
 async def get_surveillance_status(
     request: Request,
+    mine: bool = Query(default=False, description="Only your own and team data, also for an administrator"),
     principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.FLOW_READ)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     svc = _get_service(request)
     status = await svc.get_status(
         owner_user_id=principal.user_id,
-        allow_all=principal.is_super_admin,
+        allow_all=principal.is_super_admin and not mine,
         session=session,
     )
     await session.commit()
@@ -181,13 +182,14 @@ async def list_surveillance_incidents(
 @surveillance_router.get("/watchlists", summary="List user and authorized shared watchlists")
 async def list_watchlists(
     request: Request,
+    mine: bool = Query(default=False, description="Only your own and team data, also for an administrator"),
     principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.FLOW_READ)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     svc = _get_service(request)
     items = await svc.list_watchlists(
         owner_user_id=principal.user_id,
-        allow_all=principal.is_super_admin,
+        allow_all=principal.is_super_admin and not mine,
         session=session,
     )
     await session.commit()
@@ -292,13 +294,14 @@ async def list_alerts(
     symbol: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
+    mine: bool = Query(default=False, description="Only your own and team data, also for an administrator"),
     principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.FLOW_READ)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     svc = _get_service(request)
     items = await svc.list_alerts(
         owner_user_id=principal.user_id,
-        allow_all=principal.is_super_admin,
+        allow_all=principal.is_super_admin and not mine,
         state=state,
         direction=direction,
         unread_only=unread_only,
@@ -347,13 +350,14 @@ async def list_active_alerts(
 @alerts_router.get("/stats", summary="Get user-scoped alert counters")
 async def get_alert_stats(
     request: Request,
+    mine: bool = Query(default=False, description="Only your own and team data, also for an administrator"),
     principal: AuthenticatedPrincipal = Depends(require_permission(PermissionCode.FLOW_READ)),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     svc = _get_service(request)
     stats = await svc.get_alert_stats(
         owner_user_id=principal.user_id,
-        allow_all=principal.is_super_admin,
+        allow_all=principal.is_super_admin and not mine,
         session=session,
     )
     return stats.model_dump(mode="json")

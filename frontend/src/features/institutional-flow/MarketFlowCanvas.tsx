@@ -402,7 +402,7 @@ export const MarketFlowCanvas: React.FC<MarketFlowCanvasProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => navigate("/ingestion")}
+                  onClick={() => navigate("/providers")}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#161412]/90 border border-white/[0.11] text-[#d6cfc7] hover:text-[#f5f2ef] text-xs font-medium transition-all"
                 >
                   Ingestion <ArrowRight className="w-3.5 h-3.5" />

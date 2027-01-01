@@ -1,3 +1,4 @@
+import { sentence } from "@/lib/labels";
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3 } from "lucide-react";
@@ -63,7 +64,7 @@ export const MultiTimeframePage: React.FC = () => {
 
   const rules = rulesQ.data?.items ?? [];
   const ruleThresholdBars = rules.slice(0, 7).map((r) => ({
-    label: r.rule_id.replace("RULE_", "").slice(0, 10),
+    label: r.rule_id.replace("RULE_", "").replace("CO_", "").slice(0, 14),
     value: r.metric_threshold,
     highlight: r.min_eligible_timeframes >= 2,
   }));
@@ -157,12 +158,12 @@ export const MultiTimeframePage: React.FC = () => {
           <div className="lg:col-span-7">
             <DataTable
               columns={[
-                { key: "k", header: "Instrument", render: (r) => <span className="font-mono">{String(r.instrument_key ?? r.symbol ?? "—")}</span> },
-                { key: "b", header: "Bias", render: (r) => <span>{String(r.directional_bias ?? "—")}</span> },
-                { key: "s", header: "Alignment", render: (r) => <span>{String(r.alignment_status ?? "—")}</span> },
+                { key: "k", header: "Instrument", render: (r) => <span className="font-mono">{String(r.symbol ?? r.provider_instrument_key ?? r.instrument_key ?? "—")}</span> },
+                { key: "b", header: "Bias", render: (r) => <span>{sentence(String(r.overall_direction ?? "")) || "—"}</span> },
+                { key: "s", header: "Alignment", render: (r) => <span>{sentence(String(r.confirmation_category ?? "")) || "—"} ({String(r.buy_timeframe_count ?? 0)} buying, {String(r.sell_timeframe_count ?? 0)} selling)</span> },
               ]}
               rows={confirmQ.data?.items ?? []}
-              rowKey={(r, ) => String(r.instrument_key ?? Math.random())}
+              rowKey={(r, ) => String(r.confirmation_id ?? r.score_id ?? r.instrument_key ?? Math.random())}
               loading={confirmQ.isLoading}
               emptyKind="zero"
               emptyTitle="No Multi-Timeframe Confirmations Computed Yet"
@@ -198,7 +199,7 @@ export const MultiTimeframePage: React.FC = () => {
         <DataTable
           columns={ruleCols}
           rows={rules}
-          rowKey={(r) => r.rule_id}
+          rowKey={(r, idx) => `${r.rule_id}-${idx}`}
           loading={rulesQ.isLoading}
         />
       )}
@@ -207,7 +208,7 @@ export const MultiTimeframePage: React.FC = () => {
         <DataTable
           columns={capCols}
           rows={capsQ.data?.providers ?? []}
-          rowKey={(r) => r.provider_code}
+          rowKey={(r, idx) => `${r.provider_code}-${idx}`}
           loading={capsQ.isLoading}
         />
       )}

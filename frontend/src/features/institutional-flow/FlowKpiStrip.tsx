@@ -13,9 +13,15 @@ export const FlowKpiStrip: React.FC<{ dataset: FlowWorkstationDataset }> = ({ da
   const buyPct = dataset.flowBalanceBuyPct;
   const sellPct = buyPct !== null ? Number((100 - buyPct).toFixed(1)) : null;
 
+  // Build-up needs open interest, which live data does not have, so live mode counts strong scores instead.
+  const isLive = dataset.mode === "live";
+  const strong = (side: "BUY" | "SELL") => dataset.stocks.filter((s) => s.side === side && s.flowStrength >= 50).length;
+  const longCount = isLive ? strong("BUY") : dataset.longBuildCount;
+  const shortCount = isLive ? strong("SELL") : dataset.shortBuildCount;
+
   const netLabel =
     dataset.netFlowCr === null
-      ? "Neutral"
+      ? "No data"
       : dataset.netFlowCr > 0
       ? "Positive"
       : dataset.netFlowCr < 0
@@ -49,13 +55,15 @@ export const FlowKpiStrip: React.FC<{ dataset: FlowWorkstationDataset }> = ({ da
           </span>
         </div>
         <span className="text-[10.5px] font-mono text-[#8c7a69] text-center truncate">
-          {dataset.observationTime}
+          {Number.isNaN(Date.parse(dataset.observationTime))
+            ? dataset.observationTime
+            : new Date(dataset.observationTime).toLocaleTimeString()}
         </span>
       </div>
 
       {/* 2. Profit / Buy Flow — Dark Emerald Sand */}
       <div className={`rounded-2xl px-3.5 py-2.5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[#3ee08f]/40 ${DARK_EMERALD_SURFACE}`}>
-        <span className="text-[10.5px] font-medium text-[#7fb597]">Profit (Buy Flow)</span>
+        <span className="text-[10.5px] font-medium text-[#7fb597]">Buying pressure</span>
         <div className="flex items-center justify-between gap-1.5 my-0.5">
           <span className="text-2xl font-bold text-[#3ee08f] tabular-nums leading-none">
             <DynamicMetricValue value={dataset.profitCount} numericValue={dataset.profitCount} />
@@ -65,13 +73,13 @@ export const FlowKpiStrip: React.FC<{ dataset: FlowWorkstationDataset }> = ({ da
           </span>
         </div>
         <span className="text-[10.5px] font-mono text-[#8aa395]">
-          {dataset.buyFlowCr !== null ? `₹${dataset.buyFlowCr.toLocaleString()} Cr` : "Awaiting feed"}
+          {dataset.buyFlowCr !== null ? `₹${dataset.buyFlowCr.toLocaleString()} Cr` : "No money value"}
         </span>
       </div>
 
       {/* 3. Loss / Sell Flow — Dark Sunset Coral */}
       <div className={`rounded-2xl px-3.5 py-2.5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[#f26b6b]/40 ${DARK_CORAL_SURFACE}`}>
-        <span className="text-[10.5px] font-medium text-[#c28a84]">Loss (Sell Flow)</span>
+        <span className="text-[10.5px] font-medium text-[#c28a84]">Selling pressure</span>
         <div className="flex items-center justify-between gap-1.5 my-0.5">
           <span className="text-2xl font-bold text-[#f26b6b] tabular-nums leading-none">
             <DynamicMetricValue value={dataset.lossCount} numericValue={dataset.lossCount} />
@@ -81,7 +89,7 @@ export const FlowKpiStrip: React.FC<{ dataset: FlowWorkstationDataset }> = ({ da
           </span>
         </div>
         <span className="text-[10.5px] font-mono text-[#a38581]">
-          {dataset.sellFlowCr !== null ? `₹${dataset.sellFlowCr.toLocaleString()} Cr` : "Awaiting feed"}
+          {dataset.sellFlowCr !== null ? `₹${dataset.sellFlowCr.toLocaleString()} Cr` : "No money value"}
         </span>
       </div>
 
@@ -104,11 +112,11 @@ export const FlowKpiStrip: React.FC<{ dataset: FlowWorkstationDataset }> = ({ da
         >
           {dataset.netFlowCr !== null
             ? `${dataset.netFlowCr >= 0 ? "+" : ""}₹${dataset.netFlowCr.toLocaleString()} Cr`
-            : "₹0 Cr"}
+            : "–"}
         </span>
         <span className="text-[10.5px] text-[#8c7a69] truncate">
           {dataset.netFlowCr === null
-            ? "Awaiting Feed"
+            ? "Needs money values"
             : dataset.netFlowCr > 0
             ? "Net Accumulation"
             : dataset.netFlowCr < 0
@@ -130,20 +138,20 @@ export const FlowKpiStrip: React.FC<{ dataset: FlowWorkstationDataset }> = ({ da
 
       {/* 6. Long Build-Up — Dark Emerald Sand */}
       <div className={`rounded-2xl px-3.5 py-2.5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[#3ee08f]/40 ${DARK_EMERALD_SURFACE}`}>
-        <span className="text-[10.5px] font-medium text-[#7fb597]">Long Build-Up</span>
+        <span className="text-[10.5px] font-medium text-[#7fb597]">{isLive ? "Strong buying" : "Long Build-Up"}</span>
         <span className="text-2xl font-bold text-[#3ee08f] tabular-nums leading-none my-0.5">
-          <DynamicMetricValue value={dataset.longBuildCount} numericValue={dataset.longBuildCount} />
+          <DynamicMetricValue value={longCount} numericValue={longCount} />
         </span>
-        <span className="text-[10.5px] text-[#8aa395]">Buy Bias</span>
+        <span className="text-[10.5px] text-[#8aa395]">{isLive ? "Score 50 or more" : "Buy Bias"}</span>
       </div>
 
       {/* 7. Short Build-Up — Dark Sunset Coral */}
       <div className={`rounded-2xl px-3.5 py-2.5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[#f26b6b]/40 ${DARK_CORAL_SURFACE}`}>
-        <span className="text-[10.5px] font-medium text-[#c28a84]">Short Build-Up</span>
+        <span className="text-[10.5px] font-medium text-[#c28a84]">{isLive ? "Strong selling" : "Short Build-Up"}</span>
         <span className="text-2xl font-bold text-[#f26b6b] tabular-nums leading-none my-0.5">
-          <DynamicMetricValue value={dataset.shortBuildCount} numericValue={dataset.shortBuildCount} />
+          <DynamicMetricValue value={shortCount} numericValue={shortCount} />
         </span>
-        <span className="text-[10.5px] text-[#a38581]">Sell Bias</span>
+        <span className="text-[10.5px] text-[#a38581]">{isLive ? "Score 50 or more" : "Sell Bias"}</span>
       </div>
 
       {/* 8. Flow Balance Spectrum — Dark Obsidian Warm Sand */}

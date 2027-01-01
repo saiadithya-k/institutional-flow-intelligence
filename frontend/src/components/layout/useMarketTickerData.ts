@@ -44,6 +44,7 @@ interface CandleRow {
 interface StrengthRow {
   symbol?: string;
   instrument_key?: string;
+  provider_instrument_key?: string;
   exchange?: string;
   buying_strength?: number | null;
   selling_strength?: number | null;
@@ -388,7 +389,8 @@ export function useMarketTickerData() {
       return maxB - maxA;
     });
     for (const s of sortedStrength) {
-      const sym = s.symbol || s.instrument_key || "";
+      if (s.exchange === "BINANCE") continue; // Coins already have their own cells.
+      const sym = s.symbol || s.provider_instrument_key || s.instrument_key || "";
       addEquity(
         sym,
         s.exchange || "NSE",

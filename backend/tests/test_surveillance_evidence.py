@@ -278,3 +278,27 @@ def test_a_viewer_cannot_read_the_owners_personal_data() -> None:
         assert client.post("/api/v1/upstox/connect").json()["error"]["code"] == "OWNER_ONLY"
         assert "SECRET" not in client.get(url).text
         app.dependency_overrides[get_current_user] = owner
+
+
+def test_an_administrator_can_ask_for_only_their_own_watchlist_and_alerts() -> None:
+    app = create_app(Settings(DATABASE_URL=TEST_PG_URL, REDIS_URL=TEST_REDIS_URL, APP_ENV="testing"))
+    with TestClient(app) as client:
+        me = uuid4()
+        other = uuid4()
+
+        async def admin() -> AuthenticatedPrincipal:
+            return AuthenticatedPrincipal(
+                user_id=me, email="a@example.com", username="admin", status=UserStatus.ACTIVE,
+                is_super_admin=True, roles=["SUPER_ADMIN"], permissions=permissions_for_roles(["SUPER_ADMIN"]),
+            )
+
+        app.dependency_overrides[get_current_user] = admin
+        lists = app.state.surveillance_service.watchlists
+        lists.ensure_default_watchlist(owner_user_id=other)
+        url = "/api/v1/surveillance/watchlists"
+        assert str(other) in {w["owner_user_id"] for w in client.get(url).json()["items"]}
+        own = client.get(url, params={"mine": True}).json()["items"]
+        assert {w["owner_user_id"] for w in own if w["access_scope"] == "PERSONAL"} == {str(me)}
+        assert client.get("/api/v1/alerts/stats", params={"mine": True}).json()["total"] == 0
+        assert client.get("/api/v1/alerts", params={"mine": True}).json()["total"] == 0
+        assert client.get("/api/v1/surveillance/status", params={"mine": True}).status_code == 200

@@ -143,7 +143,7 @@ function setupMocks(opts: { empty?: boolean; failStatus?: boolean } = {}) {
         { status: 200 }
       );
     }
-    if (url.endsWith("/surveillance/status")) {
+    if (url.includes("/surveillance/status")) {
       if (opts.failStatus) {
         return new Response(JSON.stringify({ detail: "Surveillance service offline" }), { status: 503 });
       }
@@ -198,7 +198,7 @@ function setupMocks(opts: { empty?: boolean; failStatus?: boolean } = {}) {
         { status: 200 }
       );
     }
-    if (url.endsWith("/surveillance/watchlists")) {
+    if (url.includes("/surveillance/watchlists?")) {
       return new Response(
         JSON.stringify({
           items: [
@@ -325,7 +325,7 @@ function setupMocks(opts: { empty?: boolean; failStatus?: boolean } = {}) {
         { status: 200 }
       );
     }
-    if (url.endsWith("/alerts/stats")) {
+    if (url.includes("/alerts/stats")) {
       return new Response(
         JSON.stringify({
           total: alertsState.length,

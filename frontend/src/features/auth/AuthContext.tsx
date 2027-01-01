@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import {
   apiRequest,
+  attemptTokenRefresh,
+  getAccessToken,
   getStoredRefreshToken,
   setAuthTokens,
   setSessionExpiredHandler,
@@ -64,15 +66,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let active = true;
     (async () => {
-      const rt = getStoredRefreshToken();
+      const rt = getAccessToken() ? null : getStoredRefreshToken();
       try {
         if (rt) {
-          const pair = await apiRequest<TokenPairResponse>("/auth/refresh", {
-            method: "POST",
-            body: { refresh_token: rt },
-            skipAuth: true,
-          });
-          setAuthTokens(pair);
+          await attemptTokenRefresh();
         }
         const profile = await apiRequest<UserProfile>("/auth/me");
         if (active) setUser(profile);

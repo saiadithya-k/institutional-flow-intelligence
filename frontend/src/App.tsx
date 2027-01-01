@@ -40,7 +40,15 @@ const queryClient = new QueryClient({
 
 /** Without a login every request is refused, so pages would look offline. Ask for the login instead. */
 const SignedInShell: React.FC = () => {
-  const { needsLogin } = useAuth();
+  const { needsLogin, isLoading } = useAuth();
+  // Pages must not ask for data before a saved login is restored, or the server refuses every request.
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-[#0b0a09] p-10" aria-label="Restoring your session">
+        <LoadingSkeleton lines={6} />
+      </div>
+    );
+  }
   return needsLogin ? <Navigate to="/login" replace /> : <AppShell />;
 };
 
