@@ -25,6 +25,7 @@ import { ProvidersPage } from "@/features/modules/ProvidersPage";
 import { RiskManagementPage } from "@/features/modules/RiskManagementPage";
 
 const IntelligencePage = lazy(() => import("@/features/intelligence/IntelligencePage"));
+const TerminalPage = lazy(() => import("@/features/terminal/TerminalPage"));
 const ValidationPage = lazy(() => import("@/features/research/ValidationPage"));
 
 const loaded = (page: React.ReactElement) => <Suspense fallback={<LoadingSkeleton lines={6} />}>{page}</Suspense>;
@@ -58,6 +59,7 @@ export const AppRoutes: React.FC = () => (
     <Route path="/" element={<SignedInShell />}>
       <Route index element={<OverviewPage />} />
       <Route path="markets" element={<MarketsPage />} />
+      <Route path="terminal" element={loaded(<TerminalPage />)} />
       <Route path="institutional-flow" element={<InstitutionalFlowPage />} />
       <Route path="order-blocks" element={<OrderBlocksPage />} />
       <Route path="surveillance" element={<SurveillancePage />} />

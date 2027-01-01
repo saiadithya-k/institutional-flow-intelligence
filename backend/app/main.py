@@ -16,6 +16,7 @@ from app.database.redis import create_redis_client
 from app.database.session import create_db_engine, create_session_factory
 from app.events_backbone.dead_letter_store import DeadLetterStore
 from app.events_backbone.service import EventBackboneService
+from app.global_terminal.service import build_global_terminal
 from app.market_data.fx.updates import update_fx_rates
 from app.market_data.providers.alpaca.provider import AlpacaProvider
 from app.market_data.providers.alpaca.websocket import AlpacaWebSocketManager
@@ -366,6 +367,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tick,
         lambda: refresh_paper_accounts(db_session_factory, app.state.paper_trading_service),
     )
+    app.state.global_terminal = build_global_terminal(
+        settings=settings,
+        session_factory=db_session_factory,
+        own_quotes=app.state.live_quote_service,
+        sec_provider=sec_edgar_provider,
+        watched=lambda user_id: app.state.surveillance_service.watchlists.get_priority_instrument_keys(owner_user_id=user_id),
+    )
+    app.state.agent_bootstrap.add_job("check price alerts", 60, app.state.global_terminal.check_alerts)
     app.state.agent_bootstrap.add_job("save failed events", tick, dead_letter_store.retry_unsaved)
     if settings.FRANKFURTER_ENABLED:
         app.state.agent_bootstrap.add_job(
@@ -424,6 +433,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await alpaca_ws_manager.stop()
         await upstox_ws_manager.stop()
         await app.state.agent_bootstrap.stop()
+        await app.state.global_terminal.aclose()
         await binance_provider.rest_client.aclose()
         await twelve_data_provider.client.aclose()
         await alpaca_provider.client.aclose()

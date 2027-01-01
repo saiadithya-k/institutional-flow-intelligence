@@ -22,6 +22,8 @@ import { ErrorState } from "@/components/ui/StatePanels";
 import { useAuth } from "@/features/auth/AuthContext";
 import { PageTransition } from "@/lib/motion";
 import { SurveillanceIncident } from "@/features/surveillance/types";
+import { alertText } from "@/features/terminal/format";
+import type { PriceAlert } from "@/features/terminal/types";
 import { sentence } from "@/lib/labels";
 import { apiRequest } from "@/services/apiClient";
 import { InstrumentListResponse, MonitoringHealthResponse, PlatformHealthResponse } from "@/types/api";
@@ -105,7 +107,15 @@ export const AppShell: React.FC = () => {
     retry: 1,
   });
   const openIncidents = incidentsQuery.data?.items ?? [];
-  const unreadIncidents = openIncidents.filter((i) => i.unread_count > 0).length;
+  const priceAlertsQuery = useQuery({
+    queryKey: ["global-terminal", "alerts"],
+    queryFn: ({ signal }) => apiRequest<PriceAlert[]>("/global-terminal/alerts", { signal }),
+    refetchInterval: 30_000,
+    enabled: Boolean(user?.is_super_admin),
+    retry: 1,
+  });
+  const firedPrices = (Array.isArray(priceAlertsQuery.data) ? priceAlertsQuery.data : []).filter((a) => a.state === "FIRED" && !a.seen_at);
+  const unreadIncidents = openIncidents.filter((i) => i.unread_count > 0).length + firedPrices.length;
 
   const trimmedQuery = searchQuery.trim();
   const instrumentSearchQ = useQuery({
@@ -468,6 +478,28 @@ export const AppShell: React.FC = () => {
                         )}
                       </div>
                     )}
+                    {firedPrices.length > 0 && (
+                      <div className="pb-3 mb-1 border-b border-white/[0.07] space-y-1.5">
+                        <p className="text-xs font-semibold text-[#f5f2ef]">Price alerts</p>
+                        {firedPrices.slice(0, 5).map((a) => (
+                          <p key={a.id} className="text-xs text-[#d6cfc7]">
+                            <b className="text-[#f5f2ef]">{a.symbol}</b> {alertText(a)}
+                          </p>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setNotifOpen(false);
+                            navigate("/terminal?cmd=ALRT");
+                            await apiRequest("/global-terminal/alerts/seen", { method: "POST" }).catch(() => undefined);
+                            void qc.invalidateQueries({ queryKey: ["global-terminal", "alerts"] });
+                          }}
+                          className="text-[11px] text-[#f19b65] hover:underline"
+                        >
+                          Open and mark as read
+                        </button>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
                       <p className="text-xs font-semibold text-[#f5f2ef]">System</p>
                       <span className="text-[10px] font-mono text-[#8c857e]">
@@ -657,6 +689,23 @@ export const AppShell: React.FC = () => {
                         })}
                       </div>
                     </div>
+                  )}
+
+                  {trimmedQuery.length >= 2 && hasPermission("market.read") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigate(`/terminal?cmd=${encodeURIComponent(trimmedQuery)}`);
+                        setSearchOpen(false);
+                        setSearchQuery("");
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs text-[#f5f2ef] hover:bg-white/[0.06]"
+                    >
+                      <span>
+                        Open <span className="font-mono font-semibold text-[#f19b65] uppercase">{trimmedQuery}</span> in Global Terminal
+                      </span>
+                      <Terminal className="w-3.5 h-3.5 text-[#8c857e]" />
+                    </button>
                   )}
 
                   {trimmedQuery.length >= 2 && (

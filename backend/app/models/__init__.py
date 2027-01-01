@@ -140,6 +140,7 @@ from app.security.models import (
 )
 from app.intelligence.models import StockIntelligenceReport
 from app.research.models import ResearchRun
+from app.global_terminal.models import GlobalPriceAlert, GlobalTerminalLayout
 from app.surveillance.models import (
     SurveillanceAlert,
     SurveillanceAlertHistory,
@@ -290,4 +291,6 @@ __all__ = [
     "SurveillanceAlert",
     "SurveillanceAlertHistory",
     "SurveillancePreference",
+    "GlobalPriceAlert",
+    "GlobalTerminalLayout",
 ]

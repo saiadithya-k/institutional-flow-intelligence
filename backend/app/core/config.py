@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     # Providers whose terms the owner has read and accepted for this use: BINANCE, ALPACA, UPSTOX.
     # Leave it empty until then. A provider that is not listed stays blocked.
     ACCEPTED_PROVIDER_TERMS: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Commercial sources of the Global Terminal whose terms the owner has read and accepted for personal use.
+    # Public sources (governments, central banks, Wikipedia) need no entry.
+    GLOBAL_SOURCES_ACCEPTED: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # Add the starter list of exchanges, stocks, coins and sectors at startup if it is missing.
     LOAD_STARTER_LIST: bool = True
     # Live coins alone can add several GB of single trades a day. Older ones are deleted; results stay.
@@ -240,6 +243,20 @@ class Settings(BaseSettings):
         unknown = sorted(set(codes) - {"BINANCE", "ALPACA", "UPSTOX"})
         if unknown:
             raise ValueError(f"ACCEPTED_PROVIDER_TERMS supports only BINANCE, ALPACA and UPSTOX, not {unknown}.")
+        return codes
+
+    @field_validator("GLOBAL_SOURCES_ACCEPTED", mode="before")
+    @classmethod
+    def parse_global_sources(cls, value: Any) -> list[str]:
+        """Parse GLOBAL_SOURCES_ACCEPTED and reject names that do not exist, so a typing mistake is noticed."""
+        from app.global_terminal.sources import SOURCES
+
+        items = value.split(",") if isinstance(value, str) else list(value or [])
+        codes = [str(p).strip().upper() for p in items if str(p).strip()]
+        optional = {c for c, s in SOURCES.items() if s.needs_acceptance}
+        unknown = sorted(set(codes) - optional)
+        if unknown:
+            raise ValueError(f"GLOBAL_SOURCES_ACCEPTED has unknown names {unknown}. Use {sorted(optional)}.")
         return codes
 
     @field_validator("BINANCE_INITIAL_SYMBOLS", mode="before")

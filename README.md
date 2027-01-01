@@ -148,6 +148,19 @@ Read the terms ([Upstox](https://upstox.com/developer/api-documentation/api-usag
 
 These are prices, not trades, so they are never used to measure buying or selling pressure. Stocks on your watchlist are included. A price shows as live only if the market traded in the last 20 minutes.
 
+## Global Terminal
+
+Open **Global Terminal** in the side menu, or type a command in the search box. Examples: `NIFTY GP` (chart), `AAPL DES` (company), `FXC` (currencies), `YCRV` (yield curves), `ECST` (economy by country), `ECO` (calendar), `HELP` (all 28 commands).
+
+- Public sources such as central banks, the World Bank and Wikipedia work at once. No key is needed.
+- Commercial sources are off at first. Open `SRC`, read the terms of each one you want, and list only those in `.env`, for example `GLOBAL_SOURCES_ACCEPTED=HYPERLIQUID,KRAKEN`. Then restart the backend. Only the owner sees them.
+- Indian and US stocks use your own Upstox and Alpaca keys (see Live prices).
+- Prices marked **Tracking** follow the real asset but are not exchange prices. Nothing from this page is stored or used by the activity detectors.
+- Price alerts are checked about once a minute while the app runs, and show only inside the app.
+- The server contacts a fixed list of sites. The browser contacts only your server.
+
+The commands and formulas follow Terminal Zero (MIT licence, see `THIRD_PARTY_NOTICES.md`).
+
 ## Company filings
 
 Set `SEC_EDGAR_ENABLED=true`, and set `SEC_EDGAR_USER_AGENT` (a name for your app) and `SEC_EDGAR_CONTACT_EMAIL`. The SEC receives both with each request. IFI then loads new filings of the US stocks in its list once a day.

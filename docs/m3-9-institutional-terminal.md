@@ -33,6 +33,17 @@ Specialists: financial statements, valuation, business quality, ownership and go
 - On 40 random price histories, 1 of 160 strategy tests, 0 of 40 predictions and 1 of 40 learning agents passed by luck. A pattern planted in the data was found.
 - The routes are under `/research`.
 
+## Global Terminal
+
+`backend/app/global_terminal/` runs 28 commands over 41 free sources and returns sections that one page draws.
+
+- `sources.py` holds the only addresses it may contact: HTTPS, fixed hosts, redirects checked at each step, 12 MB and 30 seconds at most, no address from a user. Answers are cached, and an old answer is marked.
+- Commercial sources need the owner's acceptance in `GLOBAL_SOURCES_ACCEPTED`, and other users never see them.
+- The screener filter is parsed, never run as code. Outside links must be web links, and CSV text cannot run as a formula.
+- Eurostat's old inflation dataset stopped in December 2025, so this uses its replacement, `prc_hicp_minr`.
+- Left out: Polymarket, Kalshi and Binance futures (reported as blocked in some countries), the separate paper portfolio (the app has one), and share links that hold a whole screen.
+- Tested with sample answers in each source's format, not with the live sites.
+
 ## Defects fixed in the earlier code
 
 | Defect | Effect |
@@ -51,7 +62,7 @@ Specialists: financial statements, valuation, business quality, ownership and go
 
 ## Database
 
-Migrations `0030` to `0032` only add a column and tables. Going back to `0029` and forward again was tested.
+Migrations `0030` to `0033` only add a column and tables. Going back to `0029` and forward again was tested.
 
 ## Known gaps
 

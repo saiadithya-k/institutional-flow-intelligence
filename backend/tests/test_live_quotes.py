@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from app.core.config import Settings
+from app.core.exceptions import IFIException
 from app.entitlements.policy import DataAccessPolicyService
 from app.main import create_app
 from app.market_data.providers.upstox.client import UpstoxClientError
@@ -161,3 +162,30 @@ def test_upstox_works_from_docker_for_the_owner_only() -> None:
         assert client.get("/api/v1/upstox/status").status_code == 200
         app.dependency_overrides[get_current_user] = as_user(False)
         assert client.get("/api/v1/upstox/status").status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_chart_bars_join_history_with_today() -> None:
+    bar = lambda day, close: SimpleNamespace(open_time_utc=day, open=1, high=2, low=0.5, close=close, volume=10)  # noqa: E731
+    asked = []
+
+    class _Charts(_Upstox):
+        async def get_historical_candles_v3(self, **options):  # noqa: ANN003, ANN201
+            asked.append(options)
+            return [bar(NOW - timedelta(days=1), 11), bar(NOW - timedelta(days=2), 10)]
+
+        async def get_intraday_candles_v3(self, **options):  # noqa: ANN003, ANN201
+            return [bar(NOW, 12)]
+
+    settings = Settings(DATABASE_URL="postgresql+asyncpg://a:b@localhost/x", REDIS_URL="redis://localhost/0", UPSTOX_ENABLED=True)
+    service = LiveQuoteService(settings=settings, policy_service=_Policy(), session_factory=None, upstox_client=_Charts(), alpaca_client=None)
+    ask = {"symbol": "NIFTY 50", "exchange": "NSE", "source": "UPSTOX", "interval": "1d"}
+    bars = await service.candles(**ask)
+    assert [b[4] for b in bars] == [10, 11, 12]
+    assert asked[0]["instrument_key"] == "NSE_INDEX|Nifty 50"
+    await service.candles(**ask)
+    assert len(asked) == 1, "Kept for a minute."
+    service.policy = _Policy(allowed=False)
+    service._charts.clear()
+    with pytest.raises(IFIException, match="terms"):
+        await service.candles(**ask)

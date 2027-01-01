@@ -116,6 +116,7 @@ class LiveQuoteService:
         self._lock = asyncio.Lock()
         self._cache: dict[tuple[str, ...], tuple[datetime, LiveQuotesResult]] = {}
         self._keys: dict[str, tuple[datetime, dict[str, str]]] = {}
+        self._charts: dict[tuple[str, ...], tuple[datetime, list[list[float]]]] = {}
 
     async def latest(
         self, *, watched: Iterable[str] = (), now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
@@ -138,6 +139,63 @@ class LiveQuoteService:
             keep = ERROR_CACHE_SECONDS if failed else CACHE_SECONDS
             self._cache = {key: (moment + timedelta(seconds=keep), result)}
             return result
+
+    async def candles(self, *, symbol: str, exchange: str, source: str, interval: str) -> list[list[float]]:
+        """Price bars for a chart: [time, open, high, low, close, volume], oldest first. Not stored."""
+        key = (source, exchange, symbol, interval)
+        now = datetime.now(timezone.utc)
+        hit = self._charts.get(key)
+        if hit and now < hit[0]:
+            return hit[1]
+        upstox = source == "UPSTOX"
+        blocked = self._unavailable(
+            source, "Charts", enabled=self.settings.UPSTOX_ENABLED if upstox else self.settings.ALPACA_ENABLED,
+            has_key=self.upstox.has_token if upstox else self.alpaca.has_credentials,
+            scope=DataAccessScope.PERSONAL if upstox else DataAccessScope.TEAM,
+        )
+        if blocked:
+            raise IFIException(status_code=409, error_code="PRICE_SOURCE_OFF", message=blocked.message)
+        async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
+            bars = await (
+                self._upstox_candles(symbol, exchange, interval, now) if upstox else self._alpaca_candles(symbol, interval, now)
+            )
+        if len(self._charts) >= 200:
+            self._charts.clear()
+        self._charts[key] = (now + timedelta(seconds=60), bars)
+        return bars
+
+    async def _upstox_candles(self, symbol: str, exchange: str, interval: str, now: datetime) -> list[list[float]]:
+        # How each bar size is asked for, and how many days Upstox returns in one request.
+        unit, size, days = {
+            "15m": ("minutes", 15, 28), "1h": ("hours", 1, 85), "4h": ("hours", 4, 85),
+            "1d": ("days", 1, 730), "1w": ("weeks", 1, 1825),
+        }[interval]
+        instrument = next((k for k, v in INDIAN_INDICES.items() if v == (symbol, exchange)), None)
+        if instrument is None:
+            instrument = (await self._upstox_keys(exchange)).get(symbol)
+        if instrument is None:
+            raise IFIException(status_code=404, error_code="SYMBOL_NOT_FOUND", message=f"Upstox has no chart for {symbol}.")
+        rows = await self.upstox.get_historical_candles_v3(
+            instrument_key=instrument, unit=unit, interval=size, to_date=now.date(), from_date=(now - timedelta(days=days)).date()
+        )
+        if interval != "1w":  # The history stops at the last finished day, so add today.
+            rows += await self.upstox.get_intraday_candles_v3(instrument_key=instrument, unit=unit, interval=size)
+        bars = {
+            r.open_time_utc: [r.open_time_utc.timestamp(), *map(float, (r.open, r.high, r.low, r.close)), float(r.volume)]
+            for r in rows
+        }
+        return [bars[t] for t in sorted(bars)]
+
+    async def _alpaca_candles(self, symbol: str, interval: str, now: datetime) -> list[list[float]]:
+        size, days = {"15m": ("15Min", 45), "1h": ("1Hour", 150), "4h": ("4Hour", 365), "1d": ("1Day", 730), "1w": ("1Week", 1825)}[interval]
+        answer = await self.alpaca.get_bars(
+            symbols=[symbol], timeframe=size, start=(now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            adjustment="split", limit=10_000,
+        )
+        return [
+            [datetime.fromisoformat(b["t"]).timestamp(), *(float(b[k]) for k in ("o", "h", "l", "c", "v"))]
+            for b in (answer.get("bars") or {}).get(symbol) or []
+        ]
 
     async def _stocks(self, watched: tuple[str, ...]) -> dict[str, dict[str, str]]:
         """Stock names by exchange: the watchlist first, then the instrument list."""
