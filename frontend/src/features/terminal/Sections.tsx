@@ -12,6 +12,7 @@ import type { CardsSection, Cell, Column, Layout, PriceAlert, Row, Section, Tabl
 const STATE: Record<string, [string, string]> = {
   open: ["Open", "#3ee08f"], lunch: ["Lunch break", "#fbbf24"], closed: ["Closed", "#9c948c"], weekend: ["Weekend", "#9c948c"], holiday: ["Holiday", "#9c948c"],
   ok: ["Working", "#3ee08f"], error: ["Not answering", "#f26b6b"], off: ["Off", "#fbbf24"], unused: ["Not used yet", "#9c948c"],
+  risk: ["Possible risk", "#f26b6b"], results: ["Results", "#fbbf24"], money: ["Dividends and capital", "#3ee08f"], business: ["Business", "#60a5fa"], other: ["Other", "#9c948c"],
 };
 const field = "h-8 px-2.5 rounded-lg bg-[#0d0c0a] border border-white/[0.09] text-xs text-[#f5f2ef] placeholder:text-[#7d766f] focus:outline-none focus:border-[#e07b42]/70";
 

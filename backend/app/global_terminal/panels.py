@@ -5,19 +5,20 @@ Command names and contents follow Terminal Zero by RitOnchain (MIT; see THIRD_PA
 
 import asyncio
 from collections.abc import Awaitable
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 import math
 import re
 from typing import Any
-from uuid import UUID
 
 from app.core.exceptions import IFIException
 from app.global_terminal import analytics as math_
+from app.global_terminal import india
 from app.global_terminal import public_data as read
 from app.global_terminal.analytics import number, pct
+from app.global_terminal.build import QUOTE, SOURCE, Ask, cards, col, lines, table
 from app.global_terminal.company import Companies
 from app.global_terminal.markets import COINS, KINDS, Markets, Row, clean_symbol
+from app.global_terminal.research_panels import ResearchPanels
 from app.global_terminal.sources import SOURCES, SourceClient, SourceError
 
 FUNCTIONS: dict[str, tuple[str, str, bool]] = {  # code: (title, group, needs a symbol)
@@ -42,6 +43,18 @@ FUNCTIONS: dict[str, tuple[str, str, bool]] = {  # code: (title, group, needs a 
     "CF": ("Company filings", "Companies", True),
     "CN": ("Company news", "Companies", True),
     "SI": ("Short sale volume", "Companies", True),
+    "RADAR": ("Indian company announcements", "India", False),
+    "CACT": ("Indian results dates, dividends and other events", "India", False),
+    "TREND": ("Trend check", "Research", True),
+    "RISK": ("Risk report", "Research", True),
+    "SEAS": ("Calendar patterns", "Research", True),
+    "TSA": ("Price behaviour tests", "Research", True),
+    "PAIR": ("Two markets compared as a pair", "Research", True),
+    "RANK": ("Rank a list of stocks", "Research", False),
+    "PORT": ("Portfolio balance and stress test", "Research", False),
+    "EVTS": ("What prices did around results", "Research", True),
+    "OSB": ("Option strategy payoff", "Research", False),
+    "SIZE": ("Position size", "Research", False),
     "CRYPTO": ("Crypto overview", "Crypto", False),
     "OMON": ("Crypto options", "Crypto", True),
     "N": ("Top news", "News", False),
@@ -53,8 +66,10 @@ FUNCTIONS: dict[str, tuple[str, str, bool]] = {  # code: (title, group, needs a 
 SHORTCUTS = {
     "GIP": "GP", "TOP": "N", "NEWS": "N", "BETA": "COMP", "CORR": "COMP", "FX": "FXC", "CAL": "ECO", "OPT": "OMON",
     "W": "MON", "WATCH": "MON", "?": "HELP", "BBXL": "HELP", "ALERTS": "ALRT",
+    "INDIA": "RADAR", "DIVIDEND": "CACT", "SEASON": "SEAS", "PORTFOLIO": "PORT", "KELLY": "SIZE",
 }
-FIRST_SYMBOL = {"GP": "NIFTY", "HP": "NIFTY", "COMP": "NIFTY", "DES": "AAPL", "CF": "AAPL", "CN": "AAPL", "SI": "AAPL", "OMON": "BTC"}
+FIRST_SYMBOL = {"GP": "NIFTY", "HP": "NIFTY", "COMP": "NIFTY", "DES": "AAPL", "CF": "AAPL", "CN": "AAPL", "SI": "AAPL", "OMON": "BTC",
+                "TREND": "NIFTY", "RISK": "NIFTY", "SEAS": "NIFTY", "TSA": "NIFTY", "PAIR": "GOLD", "EVTS": "AAPL"}
 TRACKING = (
     "Rows marked Tracking come from Hyperliquid or Kraken xStocks. They follow the real asset but are not official exchange "
     "prices, and they can drift when the exchange is closed."
@@ -75,68 +90,7 @@ def parse_command(text: str) -> tuple[str, str | None]:
     return (codes[0][1] if codes else "GP"), (clean_symbol(symbols[0]) if symbols else None)
 
 
-# --- What a panel is made of ---
-
-
-def col(key: str, label: str, kind: str = "text", digits: int = 2) -> dict[str, Any]:
-    return {"key": key, "label": label, "kind": kind, "digits": digits}
-
-
-def table(columns: list[dict[str, Any]], rows: list[Row], *, title: str = "", empty: str = "Nothing to show.", sort: str = "", limit: int = 400) -> dict[str, Any]:
-    if sort:
-        key, down = sort.lstrip("-"), sort.startswith("-")
-        known = [r for r in rows if r.get(key) is not None]
-        rows = sorted(known, key=lambda r: r[key], reverse=down) + [r for r in rows if r.get(key) is None]
-    keep = {c["key"] for c in columns} | {"go", "url"}
-    return {
-        "type": "table", "title": title, "columns": columns, "empty": empty, "total": len(rows),
-        "rows": [{k: v for k, v in r.items() if k in keep} for r in rows[:limit]],
-    }
-
-
-def cards(items: list[tuple[str, Any, str, str] | None], *, title: str = "") -> dict[str, Any]:
-    """Each item: label, value, kind, small note."""
-    return {"type": "cards", "title": title, "items": [dict(zip(("label", "value", "kind", "note"), i)) for i in items if i and i[1] is not None]}
-
-
-def lines(series: list[tuple[str, list[list[float]]]], *, title: str = "", x: str = "time", unit: str = "", digits: int = 2) -> dict[str, Any]:
-    return {"type": "lines", "title": title, "x": x, "unit": unit, "digits": digits, "series": [{"label": n, "points": p} for n, p in series if len(p) > 1]}
-
-
-QUOTE = [col("sym", "Symbol", "go"), col("name", "Name"), col("last", "Last", "price"), col("chg", "Change", "pct")]
-SOURCE = col("source", "Source")
-
-
-@dataclass
-class Ask:
-    """One request: who asks, what for, and what went wrong on the way."""
-
-    user_id: UUID
-    is_owner: bool
-    symbol: str | None
-    options: dict[str, str]
-    watch: list[str]
-    now: datetime
-    choices: list[dict[str, Any]] = field(default_factory=list)
-    inputs: list[dict[str, Any]] = field(default_factory=list)
-    problems: list[str] = field(default_factory=list)
-    used: set[str] = field(default_factory=set)
-    old: bool = False
-
-    def choose(self, key: str, values: dict[str, str], first: str | None = None, label: str = "") -> str:
-        first = first or next(iter(values))
-        picked = self.options.get(key, first)
-        picked = picked if picked in values else first
-        self.choices.append({"key": key, "label": label, "selected": picked, "values": [{"value": v, "label": t} for v, t in values.items()]})
-        return picked
-
-    def type_in(self, key: str, label: str, first: str, limit: int = 200) -> str:
-        text = self.options.get(key, first)[:limit]
-        self.inputs.append({"key": key, "label": label, "value": text})
-        return text
-
-
-class Panels:
+class Panels(ResearchPanels):
     def __init__(self, *, client: SourceClient, markets: Markets, companies: Companies) -> None:
         self.client = client
         self.markets = markets
@@ -624,9 +578,12 @@ class Panels:
         if indian:  # An Indian share can have the same ticker as another US company.
             ask.problems = [p for p in ask.problems if "SEC list" not in p]
             record = None
-        if not record and not quote:
+        name = (record or {}).get("name") or (quote or {}).get("name") or ""
+        if not record and (listed := (await self._listed(ask)).get(symbol)):
+            name = listed
+            ask.problems = [p for p in ask.problems if "SEC list" not in p]
+        if not name:
             raise SourceError(f"{symbol} was not found.")
-        name = (record or {}).get("name") or quote["name"]
         ask.used |= {"WIKIPEDIA"}
         [about] = await self.each(ask, self.companies.summary(re.sub(r",?\s+(inc|corp|corporation|co|ltd|limited|plc)\.?$", "", name, flags=re.IGNORECASE)))
         sections = []
@@ -648,7 +605,16 @@ class Panels:
                           "The Stock Intelligence page has the full research view with the Jury."]
 
     async def show_cf(self, ask: Ask) -> Any:
-        record = await self.companies.record(ask.symbol or "")
+        symbol = ask.symbol or ""
+        if symbol in await self._listed(ask):
+            try:
+                record = await self.companies.record(symbol)
+            except SourceError:
+                record = None
+            # A few tickers exist in both countries, so the reader can choose.
+            if record is None or ask.choose("country", {"in": "India (NSE)", "us": "US (SEC)"}, label="Company") == "in":
+                return await self._indian_events(ask, symbol)
+        record = await self.companies.record(symbol)
         groups = {"all": "All", "10-K": "Yearly (10-K)", "10-Q": "Quarterly (10-Q)", "8-K": "Events (8-K)", "4": "Insider trades (4)", "13": "Large holders (13D/G)", "S-1": "New shares (S-1)", "DEF 14A": "Shareholder meeting", "20-F": "Foreign yearly (20-F)"}
         form = ask.choose("form", groups)
         rows = [f for f in self.companies.filings(record) if form == "all" or f["form"].split("/")[0] == form or (form == "13" and re.match(r"(SC|SCHEDULE) 13[DG]", f["form"]))]
@@ -678,15 +644,24 @@ class Panels:
 
     async def show_cn(self, ask: Ask) -> Any:
         symbol = ask.symbol or ""
-        quote, record = await asyncio.gather(self.find(ask), self.companies.record(symbol), return_exceptions=True)
-        quote = None if isinstance(quote, BaseException) else quote
-        record = None if isinstance(record, BaseException) or (quote and quote.get("currency") == "INR") else record
-        if not quote and not record:
-            raise SourceError(f"{symbol} was not found.")
-        name = re.sub(r'[^\w\s&.-]|,?\s+(inc|corp|corporation|co|ltd|limited|plc)\.?$', "", (record or {}).get("name") or quote["name"], flags=re.IGNORECASE).strip()
-        world, stories = await self.each(ask, self._gdelt(ask, f'"{name}"'), self._hacker_news(ask, name, 14))
+        listed = await self._listed(ask)
+        indian = symbol in listed
+        name, record = listed.get(symbol, ""), None
+        if not indian:
+            quote, record = await asyncio.gather(self.find(ask), self.companies.record(symbol), return_exceptions=True)
+            quote = None if isinstance(quote, BaseException) else quote
+            record = None if isinstance(record, BaseException) else record
+            name = (record or {}).get("name") or (quote or {}).get("name") or ""
+        if not name:
+            raise SourceError(f"{symbol} was not found. Use its stock symbol, such as RELIANCE or AAPL.")
+        name = india.short_name(re.sub(r"[^\w\s&.-]", "", name))
         events = [{"title": f"8-K: {f['title']}", "url": f["url"], "at": read.day_seconds(f["date"]), "src": "SEC filing"} for f in self.companies.filings(record) if f["form"] == "8-K"][:15] if record else []
-        return [self._news([*events, *(world or []), *(stories or [])], 60)], [f"Searched for “{name}”. Headlines are matched by name and can include other companies."]
+        official, search, world, stories = await self.each(
+            ask, self._nse(ask, "Online_announcements") if indian else asyncio.sleep(0, []), self._google_news(ask, f'"{name}" when:14d', indian), self._gdelt(ask, f'"{name}"'),
+            asyncio.sleep(0, []) if indian else self._hacker_news(ask, name, 14))
+        events += [e for e in official or [] if india.same_company(e, symbol, name)]
+        rows = [{"tag": "", **r} for r in [*events, *(search or []), *(world or []), *(stories or [])]]
+        return [self._news(rows, 80)], [f"Searched for “{name}”. Headlines are matched by name and can include other companies.", *(["NSE announcements cover about the last day. Older ones are on the NSE site."] if indian else [])]
 
     async def show_si(self, ask: Ask) -> Any:
         text, day = None, ask.now.date()
@@ -815,8 +790,16 @@ class Panels:
 
     async def show_n(self, ask: Ask) -> Any:
         mode = ask.choose("tab", {"india": "India", "world": "World markets", "banks": "Central banks", "tech": "Technology", "rules": "US rules"})
-        if mode in ("india", "world"):
-            query = '(sensex OR nifty OR "reserve bank of india" OR "indian stocks")' if mode == "india" else '(economy OR inflation OR "central bank" OR "stock market")'
+        if mode == "india":
+            async def feed(code: str, url: str) -> list[Row]:
+                return read.read_feed(await self.get(ask, code, url, ttl=600, text=True), SOURCES[code].name, 30)
+
+            parts = await self.each(
+                ask, feed("MINT", "https://www.livemint.com/rss/markets"), feed("BUSINESSLINE", "https://www.thehindubusinessline.com/markets/feeder/default.rss"), feed("SEBI", "https://www.sebi.gov.in/sebirss.xml"),
+                self._google_news(ask, "(sensex OR nifty OR RBI) stocks when:2d", True), self._gdelt(ask, '(sensex OR nifty OR "reserve bank of india" OR "indian stocks")'))
+            return [self._news([r for p in parts for r in p or []], 120)], ["Headlines link to each publisher. For one company, type its symbol and CN, such as TCS CN. For official announcements, type RADAR."]
+        if mode == "world":
+            query = '(economy OR inflation OR "central bank" OR "stock market")'
             return [self._news(await self._gdelt(ask, query))], ["Headlines found by GDELT. Some networks cannot reach it."]
         if mode == "tech":
             parts = await self.each(ask, *(self._hacker_news(ask, q, 3) for q in ("stock market", "federal reserve", "inflation", "earnings", "ipo", "tariffs")))

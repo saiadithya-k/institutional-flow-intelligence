@@ -75,15 +75,23 @@ export const TerminalPanel: React.FC<{
                 </label>
               )
             )}
-            {d.inputs.map((i) => (
-              <form key={i.key} className="flex items-end gap-2 grow" onSubmit={(e) => { e.preventDefault(); set(i.key, typed[i.key] ?? i.value); }}>
-                <label className="text-[11px] text-[#9c948c] grow max-w-md">
-                  {i.label}
-                  <input value={typed[i.key] ?? i.value} maxLength={500} spellCheck={false} onChange={(e) => setTyped((t) => ({ ...t, [i.key]: e.target.value }))} className="block w-full mt-1 h-9 px-2.5 rounded-lg bg-[#0d0c0a] border border-white/[0.09] text-xs text-[#f5f2ef] focus:outline-none focus:border-[#e07b42]/70" />
-                </label>
+            {d.inputs.length > 0 && (
+              <form
+                className="flex flex-wrap items-end gap-2 grow"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setOptions((o) => ({ ...o, ...Object.fromEntries(d.inputs.map((i) => [i.key, typed[i.key] ?? i.value])) }));
+                }}
+              >
+                {d.inputs.map((i) => (
+                  <label key={i.key} className={`text-[11px] text-[#9c948c] grow ${d.inputs.length > 2 ? "basis-36 max-w-[220px]" : "basis-56 max-w-md"}`}>
+                    {i.label}
+                    <input value={typed[i.key] ?? i.value} maxLength={500} spellCheck={false} onChange={(e) => setTyped((t) => ({ ...t, [i.key]: e.target.value }))} className="block w-full mt-1 h-9 px-2.5 rounded-lg bg-[#0d0c0a] border border-white/[0.09] text-xs text-[#f5f2ef] focus:outline-none focus:border-[#e07b42]/70" />
+                  </label>
+                ))}
                 <button type="submit" className="h-9 px-3 rounded-lg bg-[#1b1815] border border-white/[0.08] text-xs text-[#e7e2dc] hover:bg-[#25201c]">Apply</button>
               </form>
-            ))}
+            )}
           </div>
         )}
         {d && d.problems.length > 0 && (

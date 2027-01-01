@@ -32,26 +32,26 @@ def plain(value: Any, limit: int = 300) -> str:
     return re.sub(r"\s+", " ", html.unescape(text)).strip()[:limit]
 
 
-def _inside(block: str, tag: str) -> str:
+def inside(block: str, tag: str) -> str:
     found = re.search(rf"<{tag}(?:\s[^<>]*)?>", block)
     end = block.find(f"</{tag}>", found.end()) if found else -1
     return block[found.end() : end] if found and end >= 0 else ""
 
 
-def read_feed(text: str, source: str) -> list[dict[str, Any]]:
+def read_feed(text: str, source: str, limit: int = 15) -> list[dict[str, Any]]:
     """News items of an RSS or Atom feed. Read as text, so a feed cannot trigger XML attacks."""
     text = text[:MAX_PARSED_TEXT]
     tag = "item" if "<item" in text else "entry"
     rows = []
-    for block in re.split(rf"<{tag}[\s>]", text)[1:16]:
-        link = web_url(plain(_inside(block, "link"), 2000))
+    for block in re.split(rf"<{tag}[\s>]", text)[1 : limit + 1]:
+        link = web_url(plain(inside(block, "link"), 2000))
         if not link:
             found = re.search(r'<link[^<>]*href="([^"]+)"', block)
             link = web_url(html.unescape(found[1])) if found else ""
         at = None
         for name in ("pubDate", "dc:date", "updated", "published"):
-            at = at or read_time(plain(_inside(block, name)))
-        title = plain(_inside(block, "title"))
+            at = at or read_time(plain(inside(block, name)))
+        title = plain(inside(block, "title"))
         if title and link and at:
             rows.append({"title": title, "url": link, "at": at, "src": source})
     return rows
@@ -62,6 +62,12 @@ def read_time(text: str) -> float | None:
         try:
             moment = read(text)
         except (ValueError, TypeError, IndexError):
+            continue
+        return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+    for form in ("%d %b, %Y %z", "%a, %d %b %Y %H:%M:%S", "%a, %d %b, %Y %H:%M:%S %z"):
+        try:
+            moment = datetime.strptime(text, form)
+        except ValueError:
             continue
         return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
     return None

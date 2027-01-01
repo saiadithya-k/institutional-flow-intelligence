@@ -168,20 +168,22 @@ def test_upstox_works_from_docker_for_the_owner_only() -> None:
 async def test_chart_bars_join_history_with_today() -> None:
     bar = lambda day, close: SimpleNamespace(open_time_utc=day, open=1, high=2, low=0.5, close=close, volume=10)  # noqa: E731
     asked = []
+    OPEN = datetime(2027, 1, 3, 18, 30, tzinfo=timezone.utc)  # 4 January, 00:00 in India.
 
     class _Charts(_Upstox):
         async def get_historical_candles_v3(self, **options):  # noqa: ANN003, ANN201
             asked.append(options)
-            return [bar(NOW - timedelta(days=1), 11), bar(NOW - timedelta(days=2), 10)]
+            return [bar(OPEN - timedelta(days=1), 11), bar(OPEN - timedelta(days=2), 10)]
 
         async def get_intraday_candles_v3(self, **options):  # noqa: ANN003, ANN201
-            return [bar(NOW, 12)]
+            return [bar(OPEN, 12)]
 
     settings = Settings(DATABASE_URL="postgresql+asyncpg://a:b@localhost/x", REDIS_URL="redis://localhost/0", UPSTOX_ENABLED=True)
     service = LiveQuoteService(settings=settings, policy_service=_Policy(), session_factory=None, upstox_client=_Charts(), alpaca_client=None)
     ask = {"symbol": "NIFTY 50", "exchange": "NSE", "source": "UPSTOX", "interval": "1d"}
     bars = await service.candles(**ask)
     assert [b[4] for b in bars] == [10, 11, 12]
+    assert bars[-1][0] == datetime(2027, 1, 4, tzinfo=timezone.utc).timestamp()
     assert asked[0]["instrument_key"] == "NSE_INDEX|Nifty 50"
     await service.candles(**ask)
     assert len(asked) == 1, "Kept for a minute."
@@ -189,3 +191,33 @@ async def test_chart_bars_join_history_with_today() -> None:
     service._charts.clear()
     with pytest.raises(IFIException, match="terms"):
         await service.candles(**ask)
+
+
+@pytest.mark.asyncio
+async def test_last_prices_stay_when_upstox_refuses_and_requests_are_few() -> None:
+    settings = Settings(DATABASE_URL="postgresql+asyncpg://a:b@localhost/x", REDIS_URL="redis://localhost/0", UPSTOX_ENABLED=True)
+    upstox = _Upstox()
+    service = LiveQuoteService(settings=settings, policy_service=_Policy(), session_factory=None, upstox_client=upstox, alpaca_client=SimpleNamespace(has_credentials=False))
+
+    async def stocks(_: object) -> dict:
+        return {"NSE": {f"S{i}": f"S{i}" for i in range(200)} | {"TCS": "TCS"}, "BSE": {}, "NASDAQ": {}, "NYSE": {}}
+
+    async def keys(_: str) -> dict:
+        return {f"S{i}": f"NSE_EQ|{i}" for i in range(200)} | {"TCS": "NSE_EQ|INE467B01029"}
+
+    service._stocks, service._upstox_keys = stocks, keys
+    clock = [NOW]
+    first = await service.latest(now=lambda: clock[0])
+    assert upstox.calls == 1, "One request for 200 stocks."
+    assert {q.symbol for q in first.items} == {"NIFTY 50", "TCS"}
+    clock[0] += timedelta(seconds=9)
+    await service.latest(now=lambda: clock[0])
+    assert upstox.calls == 1
+    clock[0] += timedelta(hours=1)
+    upstox.error = UpstoxClientError("Upstox rate limit.", status_code=429)
+    later = await service.latest(now=lambda: clock[0])
+    assert [q.price for q in later.items] == [q.price for q in first.items]
+    assert {q.status for q in later.items} == {"LAST_PRICE"}
+    assert later.sources[0].state == "ERROR" and "last prices" in later.sources[0].message
+    clock[0] += timedelta(days=2)
+    assert (await service.latest(now=lambda: clock[0])).items == []

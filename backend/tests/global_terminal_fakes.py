@@ -23,7 +23,7 @@ def _bars(start: float, step: int, count: int = 300) -> list[list[float]]:
     now = datetime.now(timezone.utc).timestamp() // step * step
     out = []
     for i in range(count):
-        price = start * (1 + 0.08 * math.sin(i / 17) + i * 0.0006 + 0.01 * math.sin(i * 1.7))
+        price = start * (1 + 0.08 * math.sin(i / 17 + start % 5) + i * 0.0006 + 0.01 * math.sin(i * 1.7 + start % 7) + 0.004 * math.sin(i * i * (1 + start % 3)))
         out.append([now - (count - 1 - i) * step, price * 0.997, price * 1.011, price * 0.988, price, 1000 + 400 * math.sin(i)])
     return out
 
@@ -134,6 +134,23 @@ def answer(request: httpx.Request) -> httpx.Response:  # noqa: C901, PLR0911, PL
     if host in ("www.rbi.org.in", "www.federalreserve.gov", "www.ecb.europa.eu", "www.bankofengland.co.uk", "www.boj.or.jp", "www.cftc.gov", "www.bis.org"):
         return text('<rss><item><title><![CDATA[Rates &amp; <b>policy</b>]]></title><link>https://example.org/a?x=1&amp;y=2</link><pubDate>Thu, 31 Dec 2026 10:00:00 GMT</pubDate></item>'
                     '<item><title>Bad link</title><link>javascript:alert(1)</link><pubDate>Thu, 31 Dec 2026 10:00:00 GMT</pubDate></item></rss>')
+    if host == "nsearchives.nseindia.com":
+        if path.endswith(".csv"):
+            return text("SYMBOL,NAME OF COMPANY, SERIES\nRELIANCE,Reliance Industries Limited,EQ\nTCS,Tata Consultancy Services Limited,EQ\n")
+        now = datetime.now(timezone.utc) + timedelta(hours=5.5)
+        rows = {
+            "Online_announcements": [("Reliance Industries Limited", "RELIANCE", "Reliance Industries Limited has informed the Exchange about Resignation of Statutory Auditor"), ("Reliance Industries Limited", "RELIANCE", "Reliance Industries Limited has informed the Exchange about Resignation of Statutory Auditor"),
+                                     ("Tata Consultancy Services Limited", "TCS", "Bagged a new order worth Rs 900 crore"), ("Small Co Ltd", "SMALLCO", "Analysts/Institutional Investor Meet"), ("X Ltd", "XCO", "General updates")],
+            "Board_Meetings": [("Tata Consultancy Services Limited", "TCS", "Financial Results |Meeting Date: 14-Jan-2027")],
+            "Corporate_action": [("Reliance Industries Limited", "RELIANCE", "Interim Dividend Rs 5 |Ex-Date: 20-Jan-2027")],
+        }.get(path.split("/")[-1][:-4], [])
+        return text("<rss><channel><title>NSE</title>" + "".join(f"<item><title>{c}</title><link>https://nsearchives.nseindia.in/corporate/{s}_31122026220428_a.pdf</link><description>{d}</description><pubDate>{now:%d-%b-%Y %H:%M:%S}</pubDate></item>" for c, s, d in rows) + "</channel></rss>")
+    if host == "news.google.com":
+        return text("<rss><item><title>Shares rise - after results - Example Times</title><link>https://news.google.com/rss/articles/1</link><pubDate>Thu, 31 Dec 2026 10:00:00 GMT</pubDate></item></rss>")
+    if host in ("www.livemint.com", "www.thehindubusinessline.com"):
+        return text("<rss><item><title>Market story from "+host+"</title><link>https://example.com/m</link><pubDate>Thu, 31 Dec 2026 10:00:00 +0530</pubDate></item></rss>")
+    if host == "www.sebi.gov.in":
+        return text("<rss><item><title>SEBI order</title><link>https://www.sebi.gov.in/x.html</link><pubDate>31 Dec, 2026 +0530</pubDate></item></rss>")
     if host == "www.federalregister.gov":
         return ok({"results": [{"title": "A rule", "html_url": "https://www.federalregister.gov/d/1", "publication_date": str(today)}]})
     if host == "api.gdeltproject.org":
@@ -183,18 +200,21 @@ class FakeSec:
         return {
             "cik": "0000320193", "name": "Apple Inc.", "tickers": ["AAPL"], "exchanges": ["Nasdaq"], "sicDescription": "Electronic Computers", "fiscalYearEnd": "0926",
             "addresses": {"business": {"city": "CUPERTINO", "stateOrCountryDescription": "CA"}}, "formerNames": [],
-            "filings": {"recent": {"accessionNumber": ["0000320193-26-000001", "0000320193-26-000002", "0000320193-26-000003"], "form": ["8-K", "10-K", "SCHEDULE 13G/A"], "filingDate": ["2026-12-01", "2026-10-30", "2026-02-10"], "reportDate": ["2026-12-01", "2026-09-26", ""],
-                                   "primaryDocument": ["a.htm", "k 10.htm", "x.xml"], "primaryDocDescription": ["8-K", "10-K", ""], "items": ["2.02,9.01", "", ""]}},
+            "filings": {"recent": {"accessionNumber": [f"0000320193-26-{i:06d}" for i in range(1, 6)], "form": ["8-K", "10-K", "SCHEDULE 13G/A", "8-K", "8-K"], "filingDate": ["2026-12-01", "2026-10-30", "2026-02-10", "2026-09-30", "2026-07-30"], "reportDate": ["2026-12-01", "2026-09-26", "", "", ""],
+                                   "primaryDocument": ["a.htm", "k 10.htm", "x.xml", "b.htm", "c.htm"], "primaryDocDescription": ["8-K", "10-K", "", "", ""], "items": ["2.02,9.01", "", "", "2.02", "2.02"]}},
         }
+
+
+MORE = ("HDFCBANK", "ICICIBANK", "SBIN", "ITC", "LT", "BHARTIARTL", "AXISBANK")
 
 
 class FakeOwnPrices:
     async def latest(self, *, watched: object = ()) -> SimpleNamespace:
         q = lambda s, n, k, c, p, d, src, e: SimpleNamespace(symbol=s, name=n, kind=k, currency=c, price=p, change_pct=d, source=src, exchange=e)  # noqa: E731
-        return SimpleNamespace(items=[q("NIFTY 50", "NIFTY 50", "INDEX", "INR", 26150.0, 0.4, "UPSTOX", "NSE"), q("RELIANCE", "Reliance Industries", "STOCK", "INR", 1560.0, -0.8, "UPSTOX", "NSE"), q("SPY", "S&P 500 fund", "INDEX_FUND", "USD", 688.0, 0.2, "ALPACA", "US")])
+        return SimpleNamespace(items=[q("NIFTY 50", "NIFTY 50", "INDEX", "INR", 26150.0, 0.4, "UPSTOX", "NSE"), q("RELIANCE", "Reliance Industries", "STOCK", "INR", 1560.0, -0.8, "UPSTOX", "NSE"), q("TCS", "TCS", "STOCK", "INR", 3200.0, 0.1, "UPSTOX", "NSE"), q("INFY", "INFY", "STOCK", "INR", 1600.0, 0.1, "UPSTOX", "NSE"), *(q(n, n, "STOCK", "INR", 500.0 + 37 * i, 0.1, "UPSTOX", "NSE") for i, n in enumerate(MORE)), q("SPY", "S&P 500 fund", "INDEX_FUND", "USD", 688.0, 0.2, "ALPACA", "US")])
 
     async def candles(self, *, symbol: str, exchange: str, source: str, interval: str) -> list[list[float]]:
-        return _bars({"NIFTY 50": 26150.0, "RELIANCE": 1560.0}.get(symbol, 688.0), {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}[interval])
+        return _bars({"NIFTY 50": 26150.0, "RELIANCE": 1560.0, "TCS": 3201.0, "INFY": 1603.0, **{n: 500.0 + 37 * i for i, n in enumerate(MORE)}}.get(symbol, 688.0), {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}[interval])
 
 
 FAKE_TRANSPORT = httpx.MockTransport(answer)

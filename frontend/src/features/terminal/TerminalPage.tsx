@@ -16,12 +16,13 @@ interface Command {
 }
 
 const MAX_PANELS = 12;
-const WIDE = new Set(["GP", "IMAP", "OMON", "COMP", "ECST", "EQS", "SRC"]);
+const WIDE = new Set(["RADAR", "RISK", "RANK", "PORT", "GP", "IMAP", "OMON", "COMP", "ECST", "EQS", "SRC"]);
 const SCREENS: Array<[string, string[]]> = [
-  ["India", ["NIFTY GP", "USDINR GP", "N", "HOURS"]],
+  ["India", ["RADAR", "N", "CACT", "USDINR GP", "HOURS"]],
   ["World", ["WEI", "FXC", "CMDTY", "YCRV", "ECO", "N"]],
   ["Movers", ["IMAP", "MOST", "EQS"]],
   ["Economy", ["ECST", "BTMM", "YCRV", "ECO"]],
+  ["Research", ["BTC TREND", "BTC RISK", "PORT", "OSB", "SIZE"]],
   ["Crypto", ["BTC GP", "CRYPTO", "OMON"]],
 ];
 
@@ -86,7 +87,7 @@ const TerminalPage: React.FC = () => {
     <div className="space-y-5">
       <div>
         <h1 className="text-xl font-semibold tracking-tight text-[#f5f2ef]">Global Terminal</h1>
-        <p className="mt-1 text-[13px] text-[#9c948c]">World markets, currencies, rates, economies, companies, crypto and news. Type a command, or pick a screen.</p>
+        <p className="mt-1 text-[13px] text-[#9c948c]">Company news, world markets, research, currencies, economies and crypto. Type a command, or pick a screen.</p>
       </div>
       <div className="terminal-panel p-4 space-y-3">
         <form
@@ -107,7 +108,7 @@ const TerminalPage: React.FC = () => {
             autoComplete="off"
             spellCheck={false}
             onChange={(e) => setText(e.target.value)}
-            placeholder="NIFTY GP, AAPL DES, FXC, ECO…"
+            placeholder="TCS CN, RADAR, BTC RISK, FXC…"
             className="flex-1 min-w-0 h-9 bg-transparent font-mono text-sm uppercase placeholder:normal-case text-[#f5f2ef] placeholder:text-[#7d766f] focus:outline-none"
           />
           <Button size="sm" type="submit" disabled={!text.trim()}>Open</Button>

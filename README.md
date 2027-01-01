@@ -150,10 +150,11 @@ These are prices, not trades, so they are never used to measure buying or sellin
 
 ## Global Terminal
 
-Open **Global Terminal** in the side menu, or type a command in the search box. Examples: `NIFTY GP` (chart), `AAPL DES` (company), `FXC` (currencies), `YCRV` (yield curves), `ECST` (economy by country), `ECO` (calendar), `HELP` (all 28 commands).
+Open **Global Terminal** in the side menu, or type a command in the search box. Examples: `NIFTY GP` (chart), `AAPL DES` (company), `FXC` (currencies), `YCRV` (yield curves), `ECST` (economy by country), `ECO` (calendar), `TCS CN` (company news), `RADAR` (Indian announcements), `BTC RISK` (risk report), `HELP` (all 40 commands).
 
 - Public sources such as central banks, the World Bank and Wikipedia work at once. No key is needed.
 - Commercial sources are off at first. Open `SRC`, read the terms of each one you want, and list only those in `.env`, for example `GLOBAL_SOURCES_ACCEPTED=HYPERLIQUID,KRAKEN`. Then restart the backend. Only the owner sees them.
+- Indian company news, announcements, results dates and dividends come from public NSE, SEBI and news feeds. They need no key and no Upstox.
 - Indian and US stocks use your own Upstox and Alpaca keys (see Live prices).
 - Prices marked **Tracking** follow the real asset but are not exchange prices. Nothing from this page is stored or used by the activity detectors.
 - Price alerts are checked about once a minute while the app runs, and show only inside the app.

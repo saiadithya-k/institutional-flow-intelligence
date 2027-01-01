@@ -65,7 +65,7 @@ export const LineChart: React.FC<{ chart: LinesSection }> = ({ chart }) => {
   const [y0, y1] = [Math.min(...ys) - margin, Math.max(...ys) + margin];
   const X = (v: number) => PAD.left + ((scaleX(v) - x0) / (x1 - x0 || 1)) * (width - PAD.left - PAD.right);
   const Y = (v: number) => PAD.top + (1 - (v - y0) / (y1 - y0)) * (height - PAD.top - PAD.bottom);
-  const nameX = (v: number) => (chart.x === "time" ? day(v) : chart.x === "years" ? (v < 1 ? `${Math.round(v * 12)} months` : `${+v.toFixed(1)} years`) : price(v));
+  const nameX = (v: number) => (chart.x === "time" ? day(v) : chart.x === "years" ? (v < 1 ? `${Math.round(v * 12)} months` : `${+v.toFixed(1)} years`) : Number.isInteger(v) ? show(v, "count") : price(v));
   const marks = chart.x === "years" ? [0.25, 1, 2, 5, 10, 30] : chart.x === "time" ? [0, 1, 2, 3].map((i) => x0 + ((x1 - x0) * (i + 0.5)) / 4) : ticks(x0, x1);
   const text = (v: number) => show(v, "number", chart.digits) + chart.unit;
   const move = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -87,7 +87,7 @@ export const LineChart: React.FC<{ chart: LinesSection }> = ({ chart }) => {
           ))}
           {marks.filter((v) => scaleX(v) >= x0 - 1e-9 && scaleX(v) <= x1 + 1e-9).map((v) => (
             <text key={v} x={Math.max(X(v), 18)} y={height - 6} fontSize={10.5} fill={INK} textAnchor="middle">
-              {chart.x === "time" ? new Date(v * 1000).toLocaleDateString("en-GB", x1 - x0 < 120 * 86400 ? { day: "numeric", month: "short", timeZone: "UTC" } : { month: "short", year: "numeric", timeZone: "UTC" }) : chart.x === "years" ? (v < 1 ? "3M" : `${v}Y`) : show(v, v >= 1e4 ? "big" : "price")}
+              {chart.x === "time" ? new Date(v * 1000).toLocaleDateString("en-GB", x1 - x0 < 120 * 86400 ? { day: "numeric", month: "short", timeZone: "UTC" } : { month: "short", year: "numeric", timeZone: "UTC" }) : chart.x === "years" ? (v < 1 ? "3M" : `${v}Y`) : show(v, v >= 1e4 ? "big" : Number.isInteger(v) ? "count" : "number")}
             </text>
           ))}
           {chart.series.map((s, i) => (

@@ -25,15 +25,19 @@ from app.market_data.instruments.models import Exchange, Instrument
 
 logger = logging.getLogger(__name__)
 
-CACHE_SECONDS = 5.0
+CACHE_SECONDS = 10.0
+CLOSED_CACHE_SECONDS = 60.0
+KEEP_LAST_PRICES = timedelta(hours=24)
 ERROR_CACHE_SECONDS = 30.0
 REQUEST_TIMEOUT_SECONDS = 20.0
 LIVE_WITHIN = timedelta(minutes=20)
 INSTRUMENT_LIST_MAX_AGE = timedelta(hours=24)
 MAX_STOCKS = 200
 BATCH = 100
+UPSTOX_BATCH = 250  # Upstox takes up to 500 in one request; fewer requests stay far below its limits.
 UPSTOX_INSTRUMENT_URL = "https://assets.upstox.com/market-quote/instruments/exchange/{exchange}.json.gz"
 
+INDIA_OFFSET = 19_800  # Seconds that India is ahead of UTC.
 INDIAN_INDICES = {
     "NSE_INDEX|Nifty 50": ("NIFTY 50", "NSE"),
     "NSE_INDEX|Nifty Bank": ("BANKNIFTY", "NSE"),
@@ -85,6 +89,13 @@ def _pct(price: float, change: float | None) -> float | None:
     return round(change / (price - change) * 100, 2)
 
 
+def _by_day(bars: list[list[float]], interval: str, offset: int) -> list[list[float]]:
+    """Put a daily bar at 00:00 UTC of its trading day. Upstox starts an Indian day at 18:30 UTC of the day before."""
+    if interval not in ("1d", "1w"):
+        return bars
+    return [[(b[0] + offset) // 86_400 * 86_400, *b[1:]] for b in bars]
+
+
 def _mark_live(quotes: list[LiveQuote], now: datetime) -> None:
     """An index carries no trade time, so it counts as live while its stocks are trading."""
     newest = max((q.as_of for q in quotes if q.as_of), default=None)
@@ -116,6 +127,7 @@ class LiveQuoteService:
         self._lock = asyncio.Lock()
         self._cache: dict[tuple[str, ...], tuple[datetime, LiveQuotesResult]] = {}
         self._keys: dict[str, tuple[datetime, dict[str, str]]] = {}
+        self._last: dict[str, tuple[datetime, list[LiveQuote]]] = {}
         self._charts: dict[tuple[str, ...], tuple[datetime, list[list[float]]]] = {}
 
     async def latest(
@@ -131,12 +143,18 @@ class LiveQuoteService:
             groups = await asyncio.gather(self._india(stocks), self._us(stocks))
             moment = now()
             items: list[LiveQuote] = []
-            for quotes, _ in groups:
-                _mark_live(quotes, moment)
+            for quotes, source in groups:
+                if quotes:
+                    _mark_live(quotes, moment)
+                    self._last[source.provider] = (moment, quotes)
+                elif source.state == "ERROR" and (last := self._last.get(source.provider)) and moment - last[0] < KEEP_LAST_PRICES:
+                    quotes = [q.model_copy(update={"status": "LAST_PRICE"}) for q in last[1]]
+                    source.message = f"{source.message} These are the last prices it sent, {last[0]:%d %b %H:%M} UTC."
                 items.extend(quotes)
             result = LiveQuotesResult(items=items, sources=[s for _, s in groups], fetched_at=moment)
             failed = any(s.state == "ERROR" for s in result.sources)
-            keep = ERROR_CACHE_SECONDS if failed else CACHE_SECONDS
+            trading = any(q.status == "LIVE" for q in items)
+            keep = ERROR_CACHE_SECONDS if failed else CACHE_SECONDS if trading else CLOSED_CACHE_SECONDS
             self._cache = {key: (moment + timedelta(seconds=keep), result)}
             return result
 
@@ -184,7 +202,7 @@ class LiveQuoteService:
             r.open_time_utc: [r.open_time_utc.timestamp(), *map(float, (r.open, r.high, r.low, r.close)), float(r.volume)]
             for r in rows
         }
-        return [bars[t] for t in sorted(bars)]
+        return _by_day([bars[t] for t in sorted(bars)], interval, INDIA_OFFSET)
 
     async def _alpaca_candles(self, symbol: str, interval: str, now: datetime) -> list[list[float]]:
         size, days = {"15m": ("15Min", 45), "1h": ("1Hour", 150), "4h": ("4Hour", 365), "1d": ("1Day", 730), "1w": ("1Week", 1825)}[interval]
@@ -192,10 +210,11 @@ class LiveQuoteService:
             symbols=[symbol], timeframe=size, start=(now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             adjustment="split", limit=10_000,
         )
-        return [
+        bars = [
             [datetime.fromisoformat(b["t"]).timestamp(), *(float(b[k]) for k in ("o", "h", "l", "c", "v"))]
             for b in (answer.get("bars") or {}).get(symbol) or []
         ]
+        return _by_day(bars, interval, 0)
 
     async def _stocks(self, watched: tuple[str, ...]) -> dict[str, dict[str, str]]:
         """Stock names by exchange: the watchlist first, then the instrument list."""
@@ -254,8 +273,8 @@ class LiveQuoteService:
         names = list(wanted)
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
-                for i in range(0, len(names), BATCH):
-                    raw.update(await self.upstox.get_market_quotes(instrument_keys=names[i : i + BATCH]))
+                for i in range(0, len(names), UPSTOX_BATCH):
+                    raw.update(await self.upstox.get_market_quotes(instrument_keys=names[i : i + UPSTOX_BATCH]))
         except (IFIException, TimeoutError) as exc:
             message = exc.message if isinstance(exc, IFIException) else "Upstox did not answer in time."
             return [], QuoteSource(provider="UPSTOX", covers=covers, state="ERROR", message=message)

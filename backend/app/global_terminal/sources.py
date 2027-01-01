@@ -39,6 +39,8 @@ class Source:
     # their own terms, so the owner must accept each one, and only the owner sees their data.
     needs_acceptance: bool = False
     terms: str = ""
+    # News feeds made for personal feed readers: on for the owner, never shown to other users.
+    personal: bool = False
 
 
 SOURCES: dict[str, Source] = {
@@ -68,6 +70,11 @@ SOURCES: dict[str, Source] = {
     "WIKIPEDIA": Source("Wikipedia", "Company summaries (CC BY-SA)", "https://www.wikipedia.org", ("en.wikipedia.org",)),
     "NAGER": Source("Nager.Date", "Public holidays", "https://date.nager.at", ("date.nager.at",)),
     "FRANKFURTER": Source("Frankfurter (ECB rates)", "Daily exchange rates and history", "https://frankfurter.dev", ("api.frankfurter.dev",)),
+    "NSE": Source("NSE India (public feeds)", "Company announcements, results dates, dividends and the list of companies", "https://www.nseindia.com/rss-feed", ("nsearchives.nseindia.com", "nsearchives.nseindia.in")),
+    "SEBI": Source("SEBI", "Orders and press releases of India's regulator", "https://www.sebi.gov.in", ("www.sebi.gov.in",)),
+    "GOOGLENEWS": Source("Google News", "Headlines about a company, with links to each publisher", "https://news.google.com", ("news.google.com",), personal=True),
+    "MINT": Source("Mint", "Indian market headlines", "https://www.livemint.com/rss", ("www.livemint.com",), personal=True),
+    "BUSINESSLINE": Source("The Hindu BusinessLine", "Indian market headlines", "https://www.thehindubusinessline.com/rssfeeds/", ("www.thehindubusinessline.com",), personal=True),
     "HYPERLIQUID": Source("Hyperliquid", "Tracking prices of world indices, commodities, stocks and crypto", "https://hyperliquid.xyz", ("api.hyperliquid.xyz",), True, "https://app.hyperliquid.xyz/terms"),
     "KRAKEN": Source("Kraken", "Live exchange rates and tokenized US stocks", "https://www.kraken.com", ("api.kraken.com",), True, "https://www.kraken.com/legal"),
     "BINANCE": Source("Binance (spot)", "Crypto prices and candles", "https://www.binance.com", ("data-api.binance.vision",), True, "https://www.binance.com/en/terms"),
@@ -137,6 +144,8 @@ class SourceClient:
     def check(self, code: str, *, is_owner: bool) -> None:
         """Raise if this user may not use this source."""
         source = SOURCES[code]
+        if source.personal and not is_owner:
+            raise SourceNotAccepted(f"{source.name} is for the owner's personal use only.")
         if not source.needs_acceptance:
             return
         if not is_owner:
