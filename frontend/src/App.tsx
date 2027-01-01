@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/AppShell";
 import { LoadingSkeleton } from "@/components/ui/StatePanels";
 import { ToastProvider } from "@/components/ui/ToastProvider";
-import { AuthProvider } from "@/features/auth/AuthContext";
+import { AuthProvider, useAuth } from "@/features/auth/AuthContext";
 import { TopBarTelemetryProvider } from "@/components/layout/TopBarTelemetryContext";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { OverviewPage } from "@/features/dashboard/OverviewPage";
@@ -38,10 +38,16 @@ const queryClient = new QueryClient({
   },
 });
 
+/** Without a login every request is refused, so pages would look offline. Ask for the login instead. */
+const SignedInShell: React.FC = () => {
+  const { needsLogin } = useAuth();
+  return needsLogin ? <Navigate to="/login" replace /> : <AppShell />;
+};
+
 export const AppRoutes: React.FC = () => (
   <Routes>
     <Route path="/login" element={<LoginPage />} />
-    <Route path="/" element={<AppShell />}>
+    <Route path="/" element={<SignedInShell />}>
       <Route index element={<OverviewPage />} />
       <Route path="markets" element={<MarketsPage />} />
       <Route path="institutional-flow" element={<InstitutionalFlowPage />} />

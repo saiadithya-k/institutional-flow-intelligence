@@ -238,3 +238,18 @@ describe("Overview", () => {
     expect(within(verdicts).queryByText("TCS")).not.toBeInTheDocument();
   });
 });
+
+describe("Login", () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it("asks for a login instead of showing empty offline pages", async () => {
+    open("/backtesting", [["/", { status: 401, body: { error: { code: "UNAUTHENTICATED", message: "Log in first." } } }]]);
+    expect(await screen.findByRole("button", { name: "Sign In to Terminal" })).toBeInTheDocument();
+  });
+
+  it("does not ask for a login when the server only has a problem", async () => {
+    open("/backtesting", [["/", { status: 503, body: { error: { code: "DOWN", message: "Starting." } } }]]);
+    expect(await screen.findByRole("button", { name: "Notifications" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign In to Terminal" })).not.toBeInTheDocument();
+  });
+});

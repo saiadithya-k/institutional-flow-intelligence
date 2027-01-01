@@ -534,10 +534,10 @@ export const AppShell: React.FC = () => {
                   </div>
                   <div className="text-left leading-tight hidden md:block">
                     <p className="text-xs font-semibold text-[#f5f2ef]">
-                      {user?.username ?? "IFI Research"}
+                      {user?.username ?? "Not logged in"}
                     </p>
                     <p className="text-[10px] text-[#857e76]">
-                      {user?.roles?.[0] ?? "LOCAL_WORKSPACE"}
+                      {user?.roles?.[0] ?? "No data is shown"}
                     </p>
                   </div>
                   <ChevronDown className="w-3.5 h-3.5 text-[#857e76] hidden md:block" />
