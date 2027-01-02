@@ -13,6 +13,14 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Libraries change rarely, so browsers can keep them when the app is updated.
+        manualChunks: { react: ["react", "react-dom", "react-router-dom"], query: ["@tanstack/react-query"] },
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,

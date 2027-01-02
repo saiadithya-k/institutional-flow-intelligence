@@ -538,8 +538,9 @@ async def test_a_live_trade_goes_all_the_way_to_a_paper_price(db, redis, monkeyp
 def test_only_supported_providers_can_be_listed_as_accepted() -> None:
     assert _settings().ACCEPTED_PROVIDER_TERMS == []
     assert _settings(ACCEPTED_PROVIDER_TERMS="binance, Alpaca").ACCEPTED_PROVIDER_TERMS == ["BINANCE", "ALPACA"]
+    assert _settings(ACCEPTED_PROVIDER_TERMS="UPSTOX").ACCEPTED_PROVIDER_TERMS == ["UPSTOX"]
     with pytest.raises(ValidationError):
-        _settings(ACCEPTED_PROVIDER_TERMS="UPSTOX")
+        _settings(ACCEPTED_PROVIDER_TERMS="TWELVE_DATA")
 
 
 # --- Starter list ---

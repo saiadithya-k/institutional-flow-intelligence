@@ -142,7 +142,7 @@ export const LowerAnalyticsRow: React.FC<LowerAnalyticsRowProps & { stacked?: bo
           <h3 className="text-xs font-semibold text-[#f5f2ef]">Live Flow Signals</h3>
           <button
             type="button"
-            onClick={() => navigate("/alerts")}
+            onClick={() => navigate("/surveillance?view=alerts")}
             className="inline-flex items-center gap-1 text-[10px] font-medium text-[#f19b65] hover:underline"
           >
             View All <ArrowRight className="w-3 h-3" />

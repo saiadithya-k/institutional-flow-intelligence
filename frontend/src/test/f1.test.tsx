@@ -265,7 +265,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
     fireEvent.change(searchInput, { target: { value: "agents" } });
     expect(await screen.findByText(/API Endpoint Directory/i)).toBeInTheDocument();
     fireEvent.keyDown(searchInput, { key: "Enter" });
-    expect(await screen.findByText(/Operational Agent Topology/i)).toBeInTheDocument();
+    expect(await screen.findByText(/what it last found/i)).toBeInTheDocument();
   });
 
   it("separates registry vs operational data coverage and filters Markets cleanly", async () => {
@@ -280,7 +280,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
   it("renders Agent topology and distinguishes lifecycle vs verified data", async () => {
     mockHealthyEndpoints();
     renderApp("/agents");
-    expect(await screen.findByText(/Operational Agent Topology & Telemetry/i)).toBeInTheDocument();
+    expect(await screen.findByText(/what it last found/i)).toBeInTheDocument();
     expect(await screen.findByText(/4 · Verified Market Data/i)).toBeInTheDocument();
     expect(await screen.findByText(/NO \(0 BARS\)/i)).toBeInTheDocument();
   });
@@ -302,7 +302,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
   it("sends paper orders without a price and shows the server's price", async () => {
     const sent: Array<Record<string, unknown>> = [];
     mockHealthyEndpoints();
-    const base = globalThis.fetch;
+    const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/paper/orders")) {
@@ -327,7 +327,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
   it("lists waiting paper orders and cancels one", async () => {
     let cancelled = 0;
     mockHealthyEndpoints();
-    const base = globalThis.fetch;
+    const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
@@ -587,7 +587,7 @@ describe("F1-R2 Institutional Terminal Verification", () => {
     for (const [path, heading] of [
       ["/multi-timeframe", /Multi-Timeframe & Signal Analysis/i],
       ["/regimes", /Market Regime Intelligence/i],
-      ["/fundamentals", /Fundamental Intelligence & SEC EDGAR/i],
+      ["/fundamentals", /Fundamentals and SEC filings/i],
       ["/providers", /Data Providers & Entitlement Control/i],
       ["/admin", /Security & Administration/i],
     ] as const) {

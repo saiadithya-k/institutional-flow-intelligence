@@ -275,6 +275,19 @@ def _seed_instrument_signal(
     conf_svc.engine._latest[conf_res.confirmation_key] = conf_res
 
 
+async def _watch(svc: InstitutionalSurveillanceService, user_id, *keys: str) -> None:
+    """Put stocks on the user's watchlist. Surveillance checks nothing else."""
+    wl = (await svc.list_watchlists(owner_user_id=user_id))[0]
+    for key in keys:
+        exchange, symbol = key.split(":")
+        market = {"NSE": "INDIA", "BINANCE": "CRYPTO"}.get(exchange, "UNITED_STATES")
+        await svc.add_watchlist_item(
+            watchlist_id=wl.id,
+            owner_user_id=user_id,
+            req=WatchlistItemCreateRequest(symbol=symbol, exchange=exchange, market=market),
+        )
+
+
 def _build_isolated_service(*, policy_service: DataAccessPolicyService | None = None) -> InstitutionalSurveillanceService:
     from app.market_data.confirmation.service import MultiTimeframeConfirmationService
     from app.market_data.flow_scoring.service import FlowStrengthScoringService
@@ -290,21 +303,18 @@ def _build_isolated_service(*, policy_service: DataAccessPolicyService | None = 
     )
 
 
-async def test_surveillance_watchlist_priority_does_not_mutate_scores_and_universe_never_starves() -> None:
+async def test_only_watchlist_stocks_are_monitored_and_scores_are_not_changed() -> None:
     svc = _build_isolated_service()
     user_id = uuid4()
 
     _seed_instrument_signal(svc, instrument_key="NASDAQ:NVDA", direction="BUY", buying_strength=84.0, selling_strength=16.0)
     _seed_instrument_signal(svc, instrument_key="NASDAQ:TSLA", direction="SELL", buying_strength=14.0, selling_strength=79.0)
 
-    # Run before watchlist addition -> capture canonical buying score
-    await svc.run_cycle(owner_user_id=user_id, publish_events=False)
-    pre_nvda = svc.universe.get_state(str(user_id), "NASDAQ:NVDA")
-    assert pre_nvda is not None
-    assert pre_nvda.buying_score == 84.0
-    assert pre_nvda.watchlist_priority is False
+    # Nothing is on the watchlist, so nothing is monitored and nothing alerts.
+    res = await svc.run_cycle(owner_user_id=user_id, publish_events=False)
+    assert svc.universe.list_states(str(user_id)) == []
+    assert res["alerts_changed"] == []
 
-    # Add NVDA to priority watchlist (idempotently verify duplicate handling)
     wls = await svc.list_watchlists(owner_user_id=user_id)
     item1 = await svc.add_watchlist_item(
         watchlist_id=wls[0].id,
@@ -319,16 +329,19 @@ async def test_surveillance_watchlist_priority_does_not_mutate_scores_and_univer
     assert item1.id == item2.id  # no duplicate watchlist items created
 
     await svc.run_cycle(owner_user_id=user_id, publish_events=False)
-    post_nvda = svc.universe.get_state(str(user_id), "NASDAQ:NVDA")
-    post_tsla = svc.universe.get_state(str(user_id), "NASDAQ:TSLA")
-    assert post_nvda is not None and post_tsla is not None
-    assert post_nvda.watchlist_priority is True
-    assert post_nvda.buying_score == pre_nvda.buying_score  # priority never alters actual flow score
-    assert post_tsla.direction == SurveillanceDirection.SELL  # background universe still monitored
+    nvda = svc.universe.get_state(str(user_id), "NASDAQ:NVDA")
+    assert nvda is not None and nvda.watchlist_priority is True
+    assert nvda.buying_score == 84.0  # The scoring engine's value, unchanged.
+    assert svc.universe.get_state(str(user_id), "NASDAQ:TSLA") is None
 
-    # Removal drops priority marker without deleting background universe coverage
+    # Removing the stock stops monitoring and closes its alerts.
+    assert any(a.lifecycle_state == AlertLifecycleState.ACTIVE for a in await svc.list_alerts(owner_user_id=user_id))
     await svc.remove_watchlist_item(watchlist_id=wls[0].id, item_id=item1.id, owner_user_id=user_id)
-    assert svc.universe.get_state(str(user_id), "NASDAQ:NVDA").watchlist_priority is False
+    await svc.run_cycle(owner_user_id=user_id, publish_events=False)
+    assert svc.universe.get_state(str(user_id), "NASDAQ:NVDA") is None
+    closed = await svc.list_alerts(owner_user_id=user_id)
+    assert closed and all(a.lifecycle_state == AlertLifecycleState.RESOLVED for a in closed)
+    assert "removed from the watchlist" in closed[0].resolution_reason
 
 
 async def test_alert_lifecycle_dedup_cooldown_acknowledge_dismiss_and_auto_resolve() -> None:
@@ -343,6 +356,7 @@ async def test_alert_lifecycle_dedup_cooldown_acknowledge_dismiss_and_auto_resol
         selling_strength=15.0,
         confidence=76.0,
     )
+    await _watch(svc, user_id, "NASDAQ:AAPL")
     res1 = await svc.run_cycle(owner_user_id=user_id, publish_events=False)
     assert len(res1["alerts_changed"]) >= 1
     alerts_before = await svc.list_alerts(owner_user_id=user_id)
@@ -427,6 +441,7 @@ async def test_provenance_classification_delayed_synthetic_and_entitlement_fail_
         data_classification=DataClassification.PERSONAL_RESTRICTED,
     )
 
+    await _watch(svc, user_id, "NASDAQ:MSFT", "NASDAQ:SYNTH", "NSE:RELIANCE")
     await svc.run_cycle(owner_user_id=user_id, requested_scope=DataAccessScope.PERSONAL, publish_events=False)
     msft = svc.universe.get_state(str(user_id), "NASDAQ:MSFT")
     synth = svc.universe.get_state(str(user_id), "NASDAQ:SYNTH")
@@ -575,6 +590,14 @@ async def test_cross_user_isolation_and_rbac_with_jwt() -> None:
         h_a = {"Authorization": f"Bearer {tok_a}"}
         h_b = {"Authorization": f"Bearer {tok_b}"}
 
+        wl_a = client.get("/api/v1/surveillance/watchlists", headers=h_a).json()["items"][0]["id"]
+        added = client.post(
+            f"/api/v1/surveillance/watchlists/{wl_a}/items",
+            headers=h_a,
+            json={"symbol": "META", "exchange": "NASDAQ", "market": "UNITED_STATES"},
+        )
+        assert added.status_code == 200
+
         # Trigger cycle as User A
         client.post("/api/v1/surveillance/cycle", headers=h_a)
         alerts_a = client.get("/api/v1/alerts", headers=h_a).json()["items"]
@@ -625,6 +648,7 @@ async def test_surveillance_agent_validating_dismiss_and_scheduler_integration()
     cands = list(svc.validator.institutional_service.engine._candidates.values())
     cands[0].evidence_records = cands[0].evidence_records[:1]
 
+    await _watch(svc, user_id, "NASDAQ:AMD")
     res = await agent.execute(
         AgentExecutionInput(
             provider_code="ALPACA",
@@ -639,7 +663,8 @@ async def test_surveillance_agent_validating_dismiss_and_scheduler_integration()
     alerts = await svc.list_alerts(owner_user_id=user_id)
     assert len(alerts) >= 1
     first = alerts[0]
-    assert first.lifecycle_state in (AlertLifecycleState.VALIDATING, AlertLifecycleState.ACTIVE)
+    # Timeframes agree, but one window is not enough to call it active.
+    assert first.lifecycle_state == AlertLifecycleState.CONFIRMED
 
     dismissed = await svc.dismiss_alert(
         alert_id=first.alert_id,

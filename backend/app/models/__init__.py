@@ -138,6 +138,9 @@ from app.security.models import (
     SecurityUserModel,
     SecurityUserRoleModel,
 )
+from app.intelligence.models import StockIntelligenceReport
+from app.research.models import ResearchRun
+from app.global_terminal.models import GlobalPriceAlert, GlobalTerminalLayout
 from app.surveillance.models import (
     SurveillanceAlert,
     SurveillanceAlertHistory,
@@ -174,6 +177,8 @@ from app.sec_edgar.models import (
 )
 
 __all__ = [
+    "ResearchRun",
+    "StockIntelligenceReport",
     "Exchange",
     "FxCurrency",
     "FxReferenceRate",
@@ -286,4 +291,6 @@ __all__ = [
     "SurveillanceAlert",
     "SurveillanceAlertHistory",
     "SurveillancePreference",
+    "GlobalPriceAlert",
+    "GlobalTerminalLayout",
 ]

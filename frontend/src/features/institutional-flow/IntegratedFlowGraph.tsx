@@ -46,7 +46,7 @@ interface MappedFlowNode {
 }
 
 function formatAxisLabel(val: number, metric: FlowCanvasMetric): string {
-  if (metric === "flow_strength") return `${Math.round(val)}`;
+  if (metric === "flow_strength") return `${Math.round(Math.abs(val))}`;
   const rounded = Math.abs(val) >= 100 ? Math.round(val).toLocaleString() : val.toFixed(0);
   return val >= 0 ? `+${rounded} Cr` : `${rounded} Cr`;
 }
@@ -140,6 +140,9 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
   onCloseFullscreen,
 }) => {
   const navigate = useNavigate();
+  const isLive = dataset.mode === "live";
+  // Live data has strength scores and no money amounts, so the scale must not say Cr.
+  const scaleMetric: FlowCanvasMetric = dataset.stocks.some((s) => s.netFlowCr !== null) ? metric : "flow_strength";
   const motionEnabled = useMotionEnabled();
   const [crosshairX, setCrosshairX] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -214,7 +217,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
       const yPos = topPad + (idx + 0.5) * buyBand;
       const barW = Math.max(8, (v / peak) * maxBarW);
       const h = symbolHash(st.symbol);
-      const waypoints = buildOrganicWaypoints(originX, midY, curveEndX, yPos, h, 8.5, 11);
+      const waypoints = buildOrganicWaypoints(originX, midY, curveEndX, yPos, h, isLive ? 0 : 8.5, 11);
       // Calm, restrained 30-40% electron drift speed
       const speedMul = 0.085 + (h % 13) * 0.006;
       const baseOff = ((h >> 4) % 100) / 100;
@@ -239,7 +242,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
       const yPos = bottomPad - (idx + 0.5) * sellBand;
       const barW = Math.max(8, (v / peak) * maxBarW);
       const h = symbolHash(st.symbol);
-      const waypoints = buildOrganicWaypoints(originX, midY, curveEndX, yPos, h, 8.5, 11);
+      const waypoints = buildOrganicWaypoints(originX, midY, curveEndX, yPos, h, isLive ? 0 : 8.5, 11);
       const speedMul = 0.085 + (h % 13) * 0.006;
       const baseOff = ((h >> 5) % 100) / 100;
       return {
@@ -260,7 +263,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
 
     // Random organic light-green / soft rose trajectory filaments weaving across the canvas (inspired by fluid texture)
     const filaments: Array<{ id: string; side: "BUY" | "SELL"; d: string; opacity: number }> = [];
-    if (mappedBuys.length > 0) {
+    if (!isLive && mappedBuys.length > 0) {
       for (let k = 0; k < 14; k++) {
         const yEnd = topPad + ((k + 0.35) / 14) * upperSpan;
         const pts = buildOrganicWaypoints(originX, midY, curveEndX - 10, yEnd, 9137 + k * 7919, 13.5, 13);
@@ -272,7 +275,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
         });
       }
     }
-    if (mappedSells.length > 0) {
+    if (!isLive && mappedSells.length > 0) {
       for (let k = 0; k < 14; k++) {
         const yEnd = bottomPad - ((k + 0.35) / 14) * lowerSpan;
         const pts = buildOrganicWaypoints(originX, midY, curveEndX - 10, yEnd, 5413 + k * 6131, 13.5, 13);
@@ -286,7 +289,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
     }
 
     return { buyItems: mappedBuys, sellItems: mappedSells, ambientFilaments: filaments, maxVal: peak };
-  }, [buysRaw, sellsRaw, metric, midY, topPad, bottomPad]);
+  }, [buysRaw, sellsRaw, metric, midY, topPad, bottomPad, isLive]);
 
   const allMapped = useMemo(() => [...buyItems, ...sellItems], [buyItems, sellItems]);
   const hasFlowData = allMapped.length > 0;
@@ -407,7 +410,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => navigate("/ingestion")}
+                onClick={() => navigate("/providers")}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#161412]/90 border border-[#2a241e] text-[#d6cfc7] hover:text-[#f5f2ef] text-xs font-medium transition-all"
               >
                 Ingestion <ArrowRight className="w-3.5 h-3.5" />
@@ -606,7 +609,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
               style={{ top: `${(tick.y / H) * 100}%` }}
               className="pointer-events-none absolute left-1 -translate-y-1/2 text-[9px] font-mono text-[#7d766f] tabular-nums"
             >
-              {tick.val === 0 ? "0" : formatAxisLabel(tick.val, metric)}
+              {tick.val === 0 ? "0" : formatAxisLabel(tick.val, scaleMetric)}
             </span>
           ))}
 
@@ -617,7 +620,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
               className="pointer-events-none absolute left-[10%] z-10 px-2.5 py-1 rounded-xl bg-[#141210]/85 backdrop-blur-md border border-[#3ee08f]/25 text-[10px]"
             >
               <span className="text-[#f5f2ef] font-semibold block">
-                {buyItems.length} Profit · {dataset.buyFlowCr !== null ? `+₹${Math.round(dataset.buyFlowCr).toLocaleString()} Cr` : ""}
+                {buyItems.length} Buying {dataset.buyFlowCr !== null ? `+₹${Math.round(dataset.buyFlowCr).toLocaleString()} Cr` : ""}
               </span>
               <span className="text-[#3ee08f] font-mono">
                 {dataset.flowBalanceBuyPct !== null ? `${dataset.flowBalanceBuyPct}%` : "—"}
@@ -631,7 +634,7 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
               className="pointer-events-none absolute left-[10%] z-10 px-2.5 py-1 rounded-xl bg-[#141210]/85 backdrop-blur-md border border-[#f26b6b]/25 text-[10px]"
             >
               <span className="text-[#f5f2ef] font-semibold block">
-                {sellItems.length} Loss · {dataset.sellFlowCr !== null ? `-₹${Math.round(dataset.sellFlowCr).toLocaleString()} Cr` : ""}
+                {sellItems.length} Selling {dataset.sellFlowCr !== null ? `-₹${Math.round(dataset.sellFlowCr).toLocaleString()} Cr` : ""}
               </span>
               <span className="text-[#f26b6b] font-mono">
                 {dataset.flowBalanceBuyPct !== null ? `${(100 - dataset.flowBalanceBuyPct).toFixed(1)}%` : "—"}
@@ -725,15 +728,19 @@ export const IntegratedFlowGraph: React.FC<IntegratedFlowGraphProps> = ({
             );
           })}
 
-          {/* Bottom Time-Axis Bar */}
-          <div className="pointer-events-none absolute bottom-0.5 left-[5.6%] right-[42%] flex items-center justify-between text-[9px] font-mono text-[#7d766f]">
+          {/* Bottom bar. Live scores are one moment, so they get no time axis. */}
+          {isLive ? (
+            <p className="pointer-events-none absolute bottom-0.5 left-[5.6%] right-[42%] text-[10px] text-[#8c857e]">
+              Newest score per stock, 0 to 100. The lines only link each score to its name; they are not history.
+            </p>
+          ) : <div className="pointer-events-none absolute bottom-0.5 left-[5.6%] right-[42%] flex items-center justify-between text-[9px] font-mono text-[#7d766f]">
             <span>09:15</span>
             <span>10:30</span>
             <span>11:45</span>
             <span>13:00</span>
             <span>14:15</span>
             <span>15:30</span>
-          </div>
+          </div>}
         </>
       )}
     </div>

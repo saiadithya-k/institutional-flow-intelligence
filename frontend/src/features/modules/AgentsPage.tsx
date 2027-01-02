@@ -77,6 +77,24 @@ const SHORT_LABEL: Record<string, string> = {
   supervisor: "Superv",
 };
 
+/** Simple values as they are, lists and groups as a count. */
+function resultRows(output?: Record<string, unknown>): Array<[string, string]> {
+  return Object.entries(output ?? {}).map(([key, value]) => {
+    const words = key.replace(/_/g, " ");
+    const text =
+      value === null || value === undefined
+        ? "None"
+        : Array.isArray(value)
+          ? String(value.length)
+          : typeof value === "object"
+            ? `${Object.keys(value).length} entries`
+            : typeof value === "boolean"
+              ? value ? "Yes" : "No"
+              : String(value);
+    return [words.charAt(0).toUpperCase() + words.slice(1), text];
+  });
+}
+
 export const AgentsPage: React.FC = () => {
   const [healthFilter, setHealthFilter] = useState<string>("ALL");
   const [sortKey, setSortKey] = useState<string>("execution_count");
@@ -219,8 +237,8 @@ export const AgentsPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <SectionHeader
-        title="Operational Agent Topology & Telemetry"
-        subtitle="Grounded runtime topology from AgentAndWorkerRuntimeBootstrap, distinguishing lifecycle state vs verified market data"
+        title="Agents"
+        subtitle="What each background agent does, whether it is healthy, and what it last found"
         action={<Badge tone="accent">{runningCount}/{items.length} Running</Badge>}
       />
 
@@ -363,6 +381,22 @@ export const AgentsPage: React.FC = () => {
                 <div className="flex justify-between"><span className="text-[#8c857e]">Last Error</span><span className="text-[#f26b6b]">{selectedAgent.last_error ?? "None"}</span></div>
               </div>
             </div>
+            <section className="terminal-surface-elevated p-4 space-y-2" aria-label="Last result">
+              <h4 className="font-semibold text-[#f5f2ef]">Last result</h4>
+              {resultRows(selectedAgent.last_output).length === 0 ? (
+                <p className="text-[#9c948c]">This agent has not reported a result yet.</p>
+              ) : (
+                resultRows(selectedAgent.last_output).map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-4">
+                    <span className="text-[#8c857e]">{label}</span>
+                    <span className="tabular-nums text-right break-words min-w-0">{value}</span>
+                  </div>
+                ))
+              )}
+              {(selectedAgent.last_warnings ?? []).map((w) => (
+                <p key={w} className="pt-2 border-t border-white/[0.06] text-[#fbbf24]">{w}</p>
+              ))}
+            </section>
           </div>
         )}
       </DrawerPanel>

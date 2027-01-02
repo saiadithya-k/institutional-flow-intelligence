@@ -68,6 +68,56 @@ export interface ProvenancePayload {
   note: string;
 }
 
+export interface ActivityPattern {
+  pattern: string;
+  label: string;
+  direction: SurveillanceDirection;
+  confidence: number;
+  timeframe: string;
+}
+
+/** Separates what was measured from what is inferred, and states freshness, reliability and gaps. */
+export interface EvidenceDetail {
+  patterns: ActivityPattern[];
+  why: string[];
+  measured: string[];
+  inferred: string[];
+  missing: string[];
+  freshness: "FRESH" | "DELAYED" | "STALE" | "UNKNOWN";
+  age_seconds: number | null;
+  as_of: string | null;
+  source_reliability: "HIGH" | "MEDIUM" | "LOW" | "NONE";
+  source_reliability_reason: string;
+  trade_level_source: boolean;
+  has_baseline: boolean;
+  supporting_detectors: number;
+  opposing_detectors: number;
+  agreeing_timeframes: string[];
+  opposing_timeframes: string[];
+  notice: string;
+}
+
+export interface SurveillanceIncident {
+  incident_key: string;
+  instrument_key: string;
+  symbol: string;
+  exchange: string;
+  market: string;
+  direction: SurveillanceDirection;
+  lifecycle_state: AlertLifecycleState;
+  severity: AlertSeverity;
+  headline_category: PolicyCategory;
+  categories: PolicyCategory[];
+  alert_ids: string[];
+  unread_count: number;
+  activity_score: number;
+  evidence_confidence: number;
+  provenance_kind: ProvenanceKind;
+  evidence: EvidenceDetail;
+  first_detected_at: string;
+  last_updated_at: string;
+}
+
 export interface SurveillanceStatusResponse {
   health_status: "HEALTHY" | "DEGRADED" | "PARTIAL_COVERAGE" | "IDLE";
   monitored_instruments: number;
@@ -102,6 +152,7 @@ export interface SurveillanceStockState {
   detector_contributions: DetectorContributionItem[];
   timeframe_confirmations: TimeframeConfirmationItem[];
   data_provenance: ProvenancePayload;
+  evidence?: EvidenceDetail;
   last_evaluated_at: string;
 }
 
@@ -133,6 +184,7 @@ export interface SurveillanceAlert {
   detector_contributions: DetectorContributionItem[];
   timeframe_confirmations: TimeframeConfirmationItem[];
   data_provenance: ProvenancePayload;
+  evidence?: EvidenceDetail;
   provenance_kind: ProvenanceKind;
   is_read: boolean;
   acknowledged_at?: string | null;

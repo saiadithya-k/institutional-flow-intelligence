@@ -135,6 +135,12 @@ class BacktestingService:
             )
         ).scalar_one_or_none()
         if existing is not None:
+            if existing.owner_user_id != owner_user_id:
+                raise IFIException(
+                    status_code=409,
+                    error_code="IDEMPOTENCY_KEY_IN_USE",
+                    message="This idempotency key is already in use. Choose another one.",
+                )
             return self._run_model_to_summary(existing)
 
         if req.config is not None:
@@ -434,7 +440,11 @@ class BacktestingService:
         ]
 
     async def get_instrument_coverage(self, *, session: AsyncSession) -> dict[str, Any]:
-        shared_candles = (await session.execute(select(func.count()).select_from(MarketCandle))).scalar_one()
+        # The note below promises that test data is never counted as market history.
+        genuine = ~(MarketCandle.source_type.icontains("SYNTHETIC") | MarketCandle.entitlement_tier.icontains("SYNTHETIC"))
+        shared_candles = (
+            await session.execute(select(func.count()).select_from(MarketCandle).where(genuine))
+        ).scalar_one()
         personal_candles = (await session.execute(select(func.count()).select_from(PersonalMarketCandle))).scalar_one()
         shared_signals = (await session.execute(select(func.count()).select_from(MarketFlowSignal))).scalar_one()
         return {

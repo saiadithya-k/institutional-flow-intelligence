@@ -5,8 +5,12 @@ import { buildIllustrativeFixtureDataset } from "./referenceFixture";
 import { FlowDataMode, FlowTimeframe, FlowWorkstationDataset, GateCheckItem, SectorFlowItem, StockFlowItem } from "./types";
 
 interface StrengthScoreApiItem {
+  /** The name the server sends, for example BTCUSDT. */
+  provider_instrument_key?: string;
   instrument_key?: string;
   symbol?: string;
+  timeframe?: string;
+  window_end?: string;
   exchange?: string;
   market?: string;
   buying_strength?: number | null;
@@ -17,6 +21,9 @@ interface StrengthScoreApiItem {
   evaluation_timestamp?: string;
   explanation?: string;
 }
+
+const nameOf = (s: StrengthScoreApiItem) => s.symbol ?? s.provider_instrument_key ?? s.instrument_key ?? "Unnamed";
+const STRONG = 50;
 
 export function useInstitutionalFlowData(
   mode: FlowDataMode,
@@ -102,14 +109,27 @@ export function useInstitutionalFlowData(
     enabled: mode === "live",
   });
 
+  // The same scores for the other timeframes, so that agreement is counted and not assumed.
+  const otherTimeframesQ = useQuery({
+    queryKey: ["flow-strength-all-timeframes"],
+    queryFn: ({ signal }) =>
+      apiRequest<{ items?: StrengthScoreApiItem[] }>("/market-flow/strength?page=1&page_size=500", { signal }),
+    enabled: mode === "live",
+    refetchInterval: 30_000,
+  });
+
+  const selectedExchange =
+    (Array.isArray(strengthQ.data?.items) ? strengthQ.data.items : []).find((s) => nameOf(s) === selectedSymbol)
+      ?.exchange ?? "";
+
   const candlesQ = useQuery({
-    queryKey: ["flow-stock-candles", selectedSymbol, timeframe],
+    queryKey: ["flow-stock-candles", selectedExchange, selectedSymbol, timeframe],
     queryFn: ({ signal }) =>
       apiRequest<{ items?: Array<Record<string, unknown>> }>(
-        `/market-data/candles?instrument_key=${encodeURIComponent(selectedSymbol)}&timeframe=${timeframe}&limit=30`,
+        `/market-data/candles?symbol=${encodeURIComponent(selectedSymbol)}&exchange=${encodeURIComponent(selectedExchange)}&timeframe=${timeframe}&page=1&page_size=30`,
         { signal }
       ),
-    enabled: mode === "live" && Boolean(selectedSymbol),
+    enabled: mode === "live" && Boolean(selectedSymbol) && Boolean(selectedExchange),
     retry: false,
   });
 
@@ -130,18 +150,25 @@ export function useInstitutionalFlowData(
   }
 
   const strengthItems = Array.isArray(strengthQ.data?.items) ? strengthQ.data!.items : [];
+  const byTimeframe = new Map<string, StrengthScoreApiItem>();
+  for (const s of Array.isArray(otherTimeframesQ.data?.items) ? otherTimeframesQ.data.items : []) {
+    if (s.timeframe) byTimeframe.set(`${s.exchange}:${nameOf(s)}:${s.timeframe}`, s);
+  }
   const stocks: StockFlowItem[] = strengthItems.map((s) => {
     const buyStr = typeof s.buying_strength === "number" ? s.buying_strength : 0;
     const sellStr = typeof s.selling_strength === "number" ? s.selling_strength : 0;
     const isBuy = buyStr >= sellStr;
     return {
-      symbol: s.symbol ?? s.instrument_key ?? "UNKNOWN",
-      companyName: s.instrument_key ?? s.symbol ?? "Verified Instrument",
+      symbol: nameOf(s),
+      companyName: s.instrument_key ?? nameOf(s),
       exchange: s.exchange ?? "—",
       market: s.market ?? "—",
       sector: "Verified",
       side: isBuy ? "BUY" : "SELL",
-      classification: isBuy ? "Inferred Buy Pressure" : "Inferred Sell Pressure",
+      classification:
+        Math.abs(buyStr - sellStr) < 5
+          ? "No clear pressure"
+          : `${Math.max(buyStr, sellStr) < STRONG ? "Weak" : "Inferred"} ${isBuy ? "buy" : "sell"} pressure`,
       lastPrice: null,
       changePct: null,
       netFlowCr: null,
@@ -157,14 +184,20 @@ export function useInstitutionalFlowData(
       freshness: s.score_status ?? "LIVE",
       verificationStatus: s.score_status === "READY" ? "VERIFIED_LIVE" : "UNVERIFIED",
       source: "M2.3.4 /market-flow/strength",
-      timestamp: s.evaluation_timestamp ?? new Date().toISOString(),
-      timeframeBreakdown: (["1m", "5m", "15m", "1h", "1d"] as FlowTimeframe[]).map((tf) => ({
-        tf,
-        flowCr: null,
-        bias: isBuy ? "Long" : "Short",
-        strength: tf === timeframe ? Math.max(buyStr, sellStr) : null,
-        status: tf === timeframe ? (s.score_status ?? "UNAVAILABLE") : "UNAVAILABLE",
-      })),
+      timestamp: s.evaluation_timestamp ?? s.window_end ?? "",
+      timeframeBreakdown: (["1m", "5m", "15m", "1h", "1d"] as FlowTimeframe[]).map((tf) => {
+        const row = tf === timeframe ? s : byTimeframe.get(`${s.exchange}:${nameOf(s)}:${tf}`);
+        if (!row) return { tf, flowCr: null, bias: "Unavailable", strength: null, status: "UNAVAILABLE" };
+        const buy = row.buying_strength ?? 0;
+        const sell = row.selling_strength ?? 0;
+        return {
+          tf,
+          flowCr: null,
+          bias: Math.abs(buy - sell) < 5 ? "Neutral" : buy > sell ? "Long" : "Short",
+          strength: Math.max(buy, sell),
+          status: row.score_status ?? "UNAVAILABLE",
+        };
+      }),
       candles: [],
     };
   });
@@ -174,13 +207,14 @@ export function useInstitutionalFlowData(
   if (rawCandles.length > 0 && stocks.length > 0) {
     const match = stocks.find((st) => st.symbol === selectedSymbol);
     if (match) {
-      match.candles = rawCandles.map((c) => ({
-        t: String(c.timestamp ?? c.time ?? ""),
+      // The server sends the newest bar first.
+      match.candles = [...rawCandles].reverse().map((c) => ({
+        t: String(c.open_time ?? c.timestamp ?? c.time ?? ""),
         o: Number(c.open ?? 0),
         h: Number(c.high ?? 0),
         l: Number(c.low ?? 0),
         c: Number(c.close ?? 0),
-        v: Number(c.volume ?? 0),
+        v: Number(c.base_volume ?? c.volume ?? 0),
       }));
     }
   }
@@ -199,7 +233,7 @@ export function useInstitutionalFlowData(
   const signals = (Array.isArray(signalsQ.data?.items) ? signalsQ.data!.items : []).map((sig, idx) => ({
     id: String(sig.signal_id ?? `sig-${idx}`),
     time: String(sig.evaluation_timestamp ?? "—"),
-    symbol: String(sig.symbol ?? sig.instrument_key ?? "—"),
+    symbol: String(sig.symbol ?? sig.instrument_key ?? sig.entity_id ?? "—"),
     signalType: String(sig.category ?? "SIGNAL"),
     direction: String(sig.direction ?? "").toUpperCase().includes("BUY")
       ? ("BUY" as const)
@@ -228,13 +262,13 @@ export function useInstitutionalFlowData(
     {
       id: "session",
       label: "Market Session Valid",
-      status: stocks.length > 0 ? "PASS" : "UNAVAILABLE",
-      detail: "Regular exchange trading hours guard",
+      status: "UNAVAILABLE",
+      detail: "Not checked on this page",
     },
     {
       id: "quality",
       label: "Quality Gate >= 0.60",
-      status: strengthHealthQ.isSuccess ? "PASS" : "UNAVAILABLE",
+      status: strengthItems.some((s) => s.score_status === "READY") ? "PASS" : "UNAVAILABLE",
       detail: "M2.2.8 timestamp, staleness & outlier rejection check",
     },
     {

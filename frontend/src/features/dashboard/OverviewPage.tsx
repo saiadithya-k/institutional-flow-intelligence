@@ -23,6 +23,7 @@ import { ErrorState, LoadingSkeleton } from "@/components/ui/StatePanels";
 import { useToast } from "@/components/ui/ToastProvider";
 import { formatLatencyMs, formatNumber, formatTimestamp } from "@/lib/format";
 import { RevealPanel } from "@/lib/motion";
+import { TodayPanel } from "./TodayPanel";
 import { apiRequest } from "@/services/apiClient";
 import {
   AgentTelemetryItem,
@@ -190,9 +191,10 @@ export const OverviewPage: React.FC = () => {
   const areaPoints: AreaPoint[] = useMemo(() => {
     const pts = equityCurveQ.data?.items ?? [];
     if (pts.length === 0) return [];
-    const windowCount =
-      tfRange === "1 month" ? 7 : tfRange === "3 month" ? 14 : tfRange === "6 month" ? 21 : pts.length;
-    const sliced = pts.length > windowCount ? pts.slice(-windowCount) : pts;
+    const days = tfRange === "1 month" ? 31 : tfRange === "3 month" ? 92 : tfRange === "6 month" ? 183 : 366;
+    const end = new Date(pts[pts.length - 1].timestamp).getTime();
+    const inRange = pts.filter((p) => end - new Date(p.timestamp).getTime() <= days * 86_400_000);
+    const sliced = inRange.length > 0 ? inRange : pts;
     return sliced.map((p) => {
       const d = new Date(p.timestamp);
       const shortLabel = Number.isNaN(d.getTime())
@@ -265,7 +267,7 @@ export const OverviewPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-2">
           <Badge tone={coverageQ.data?.genuine_historical_data_available ? "positive" : "warning"}>
-            {coverageQ.data?.genuine_historical_data_available ? "Genuine History Ready" : "0 Genuine Candles · Synthetic Fixture"}
+            {coverageQ.data?.genuine_historical_data_available ? "Market history ready" : "No market history yet"}
           </Badge>
           <Badge tone="cyan">
             {riskHealthQ.data?.live_trading_enabled ? "LIVE" : "PAPER ONLY · LIVE OFF"}
@@ -295,6 +297,8 @@ export const OverviewPage: React.FC = () => {
         </div>
       )}
 
+      <TodayPanel />
+
       {/* Top KPI Telemetry Strip */}
       <RevealPanel>
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -306,10 +310,10 @@ export const OverviewPage: React.FC = () => {
             loading={marketsQ.isLoading || exchangesQ.isLoading}
           />
           <MetricCard
-            label="Genuine Candles"
+            label="Market history bars"
             value={formatNumber(totalCandles)}
             numericValue={totalCandles}
-            subtext={coverageQ.data?.genuine_historical_data_available ? "Timescale verified" : "0 persisted · Synthetic only"}
+            subtext={coverageQ.data?.genuine_historical_data_available ? "From data providers" : "None stored yet"}
             tone={totalCandles > 0 ? "positive" : "warning"}
             icon={<Database className="w-4 h-4" />}
             loading={coverageQ.isLoading}
@@ -332,9 +336,9 @@ export const OverviewPage: React.FC = () => {
           />
           <MetricCard
             label="Infrastructure"
-            value={formatLatencyMs(healthQ.data?.dependencies.database.latency_ms)}
-            numericValue={healthQ.data?.dependencies.database.latency_ms}
-            subtext={`Timescale ${healthQ.data?.dependencies.database.timescaledb_version ?? "—"} · Redis ${formatLatencyMs(healthQ.data?.dependencies.redis.latency_ms)}`}
+            value={formatLatencyMs(healthQ.data?.dependencies?.database?.latency_ms)}
+            numericValue={healthQ.data?.dependencies?.database?.latency_ms}
+            subtext={`Timescale ${healthQ.data?.dependencies?.database?.timescaledb_version ?? "—"} · Redis ${formatLatencyMs(healthQ.data?.dependencies?.redis?.latency_ms)}`}
             tone={healthQ.data?.status === "healthy" ? "positive" : "negative"}
             loading={healthQ.isLoading}
           />
@@ -345,12 +349,12 @@ export const OverviewPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* PRIMARY FOCUS (8 cols): A. Market Intelligence + Equity Canvas + B. Institutional Activity + C. Multi-Timeframe */}
         <div className="lg:col-span-8 space-y-4">
-          <section className="terminal-hero-chart p-5">
+          {latestRun && <section className="terminal-hero-chart p-5">
             <div className="flex flex-wrap items-start justify-between gap-4 mb-3">
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-xs font-semibold uppercase tracking-wider text-[#9c948c]">
-                    A · Market Intelligence & Coverage Curve
+                    Latest backtest
                   </span>
                   {latestRun?.is_synthetic && <Badge tone="warning">Synthetic Backtest Fixture</Badge>}
                 </div>
@@ -389,7 +393,7 @@ export const OverviewPage: React.FC = () => {
             ) : (
               <ObsidianAreaChart
                 points={areaPoints}
-                unitPrefix="₹"
+                unitPrefix={latestRun?.market === "INDIA" ? "₹" : latestRun?.market === "UNITED_STATES" ? "$" : ""}
                 emptyMessage={`Genuine DB candles: ${formatNumber(totalCandles)} · Execute a backtest run or ingest market history to render time-series progression.`}
               />
             )}
@@ -404,7 +408,7 @@ export const OverviewPage: React.FC = () => {
                 Open Markets & Instrument Master <ArrowRight className="w-3 h-3" />
               </NavLink>
             </div>
-          </section>
+          </section>}
 
           {/* B. Institutional Activity & C. Multi-Timeframe Intelligence Row */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -413,13 +417,13 @@ export const OverviewPage: React.FC = () => {
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c] flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5 text-[#e07b42]" /> B · Institutional Activity
+                    <Activity className="w-3.5 h-3.5 text-[#e07b42]" /> Institutional flow
                   </span>
                   <h2 className="text-sm font-semibold text-[#f5f2ef] mt-1">
-                    Flow Signal & Accumulation Surface
+                    Flow signals
                   </h2>
                 </div>
-                <Badge tone="positive">F2 Live</Badge>
+                
               </div>
 
               <div className="rounded-xl bg-[#0e0c0b] border border-white/[0.06] p-3.5 space-y-1.5 text-xs">
@@ -428,8 +432,10 @@ export const OverviewPage: React.FC = () => {
                   <span className="font-mono text-[#f5f2ef] tabular-nums">{flowSignalSumQ.data?.total ?? 0}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#8c857e]">Buyer / Seller Aggressor Feed</span>
-                  <span className="text-[#fbbf24]">Awaiting Verified Trades</span>
+                  <span className="text-[#8c857e]">High or critical</span>
+                  <span className="font-mono text-[#f5f2ef] tabular-nums">
+                    {(flowSignalSumQ.data?.by_severity?.CRITICAL ?? 0) + (flowSignalSumQ.data?.by_severity?.HIGH ?? 0)}
+                  </span>
                 </div>
               </div>
 
@@ -447,10 +453,10 @@ export const OverviewPage: React.FC = () => {
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c] flex items-center gap-1.5">
-                    <BarChart3 className="w-3.5 h-3.5 text-[#2dd4bf]" /> C · Multi-Timeframe Intelligence
+                    <BarChart3 className="w-3.5 h-3.5 text-[#2dd4bf]" /> Timeframes
                   </span>
                   <h2 className="text-sm font-semibold text-[#f5f2ef] mt-1">
-                    Horizon Alignment (1m – 1d)
+                    Agreement from 1 minute to 1 day
                   </h2>
                 </div>
                 <Badge tone={(flowConfirmQ.data?.items.length ?? 0) > 0 ? "positive" : "warning"}>
@@ -463,10 +469,6 @@ export const OverviewPage: React.FC = () => {
                   <span className="text-[#8c857e]">Timeframe Confirmations</span>
                   <span className="font-mono text-[#f5f2ef] tabular-nums">{flowConfirmQ.data?.items.length ?? 0}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-[#8c857e]">Disagreement / Conflict Pairs</span>
-                  <span className="text-[#857e76]">Unavailable (0 trades)</span>
-                </div>
               </div>
 
               <NavLink
@@ -478,81 +480,12 @@ export const OverviewPage: React.FC = () => {
               </NavLink>
             </section>
           </div>
-        </div>
-
-        {/* SUPPORTING WORKSPACE (4 cols): D. Regime + E. Operational Agents + F. Paper Portfolio + Providers */}
-        <div className="lg:col-span-4 space-y-4">
-          {/* D. Market Regime */}
-          <section className="terminal-panel p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c] flex items-center gap-1.5">
-                <Compass className="w-3.5 h-3.5 text-[#2dd4bf]" /> D · Market Regime Context
-              </span>
-              <NavLink to="/regimes" className="text-[11px] text-[#2dd4bf] hover:underline">
-                History
-              </NavLink>
-            </div>
-            {latestRegime ? (
-              <div className="space-y-1.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <Badge tone={latestRegime.regime === "INSUFFICIENT_DATA" ? "warning" : "cyan"}>
-                    {latestRegime.regime}
-                  </Badge>
-                  <span className="font-mono text-[11px] text-[#8c857e]">
-                    {latestRegime.symbol} · v{latestRegime.config_version}
-                  </span>
-                </div>
-                <p className="text-[11px] text-[#9c948c] leading-relaxed">{latestRegime.explanation}</p>
-              </div>
-            ) : (
-              <p className="text-xs text-[#7d766f]">No regime classification output available from backend.</p>
-            )}
-          </section>
-
-          {/* E. Operational Intelligence */}
-          <section className="terminal-panel p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c]">
-                  E · Operational Intelligence
-                </span>
-                <div className="flex items-baseline gap-2 mt-0.5">
-                  <span className="text-lg font-semibold text-white tabular-nums">
-                    {runningAgents}/{agentsQ.data?.total ?? 0} Running
-                  </span>
-                  <span className="text-[11px] text-[#3ee08f] tabular-nums">
-                    {schedulerQ.data?.workers_running ?? 0} worker active
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSortDesc((s) => !s)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1d1916] border border-white/[0.06] text-[11px] text-[#d6cfc7] hover:text-white"
-              >
-                Sort <ArrowUpDown className="w-3 h-3" />
-              </button>
-            </div>
-
-            {agentsQ.isLoading ? (
-              <LoadingSkeleton lines={4} />
-            ) : (
-              <ObsidianBarChart bars={agentBars} emptyMessage="No agent executions recorded yet" />
-            )}
-
-            <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px]">
-              <span className="text-[#8c857e]">Pipeline: {(monHealthQ.data?.processing_status ?? "—").toUpperCase()}</span>
-              <NavLink to="/agents" className="text-[#f19b65] hover:underline font-medium">
-                Agent Topology →
-              </NavLink>
-            </div>
-          </section>
-
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
           {/* F. Paper Portfolio Summary (Structured, Non-Decorative) */}
           <section className="terminal-panel p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c] flex items-center gap-1.5">
-                <Briefcase className="w-3.5 h-3.5 text-[#e07b42]" /> F · Paper Portfolio
+                <Briefcase className="w-3.5 h-3.5 text-[#e07b42]" /> Paper portfolio
               </span>
               <button
                 type="button"
@@ -643,6 +576,77 @@ export const OverviewPage: React.FC = () => {
               ))}
             </div>
           </section>
+          </div>
+        </div>
+
+        {/* SUPPORTING WORKSPACE (4 cols): D. Regime + E. Operational Agents + F. Paper Portfolio + Providers */}
+        <div className="lg:col-span-4 space-y-4">
+          {/* D. Market Regime */}
+          <section className="terminal-panel p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c] flex items-center gap-1.5">
+                <Compass className="w-3.5 h-3.5 text-[#2dd4bf]" /> Market phase
+              </span>
+              <NavLink to="/regimes" className="text-[11px] text-[#2dd4bf] hover:underline">
+                History
+              </NavLink>
+            </div>
+            {latestRegime ? (
+              <div className="space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <Badge tone={latestRegime.regime === "INSUFFICIENT_DATA" ? "warning" : "cyan"}>
+                    {latestRegime.regime}
+                  </Badge>
+                  <span className="font-mono text-[11px] text-[#8c857e]">
+                    {latestRegime.symbol} · v{latestRegime.config_version}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#9c948c] leading-relaxed">{latestRegime.explanation}</p>
+              </div>
+            ) : (
+              <p className="text-xs text-[#7d766f]">Run a backtest to see how the market phase was classified.</p>
+            )}
+          </section>
+
+          {/* E. Operational Intelligence */}
+          <section className="terminal-panel p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9c948c]">
+                  Agents
+                </span>
+                <div className="flex items-baseline gap-2 mt-0.5">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {runningAgents}/{agentsQ.data?.total ?? 0} Running
+                  </span>
+                  <span className="text-[11px] text-[#3ee08f] tabular-nums">
+                    {schedulerQ.data?.workers_running ?? 0} worker active
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSortDesc((s) => !s)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1d1916] border border-white/[0.06] text-[11px] text-[#d6cfc7] hover:text-white"
+              >
+                Sort <ArrowUpDown className="w-3 h-3" />
+              </button>
+            </div>
+
+            {agentsQ.isLoading ? (
+              <LoadingSkeleton lines={4} />
+            ) : (
+              <ObsidianBarChart bars={agentBars} emptyMessage="No agent executions recorded yet" />
+            )}
+
+            <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px]">
+              <span className="text-[#8c857e]">Pipeline: {(monHealthQ.data?.processing_status ?? "—").toUpperCase()}</span>
+              <NavLink to="/agents" className="text-[#f19b65] hover:underline font-medium">
+                Agent Topology →
+              </NavLink>
+            </div>
+          </section>
+
         </div>
       </div>
 

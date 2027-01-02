@@ -1,16 +1,20 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import {
   apiRequest,
+  attemptTokenRefresh,
+  getAccessToken,
   getStoredRefreshToken,
   setAuthTokens,
   setSessionExpiredHandler,
 } from "@/services/apiClient";
-import { TokenPairResponse, UserProfile } from "@/types/api";
+import { ApiError, TokenPairResponse, UserProfile } from "@/types/api";
 
 interface AuthContextValue {
   user: UserProfile | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  /** The server refused us because nobody is logged in. Stays false when the server cannot be reached. */
+  needsLogin: boolean;
   login: (identity: string, password: string) => Promise<void>;
   register: (email: string, username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -23,6 +27,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [needsLogin, setNeedsLogin] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     try {
@@ -47,11 +52,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const fetchMe = useCallback(async () => {
     const profile = await apiRequest<UserProfile>("/auth/me");
     setUser(profile);
+    setNeedsLogin(false);
   }, []);
 
   useEffect(() => {
     setSessionExpiredHandler(() => {
       setUser(null);
+      setNeedsLogin(true);
     });
     return () => setSessionExpiredHandler(null);
   }, []);
@@ -59,21 +66,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let active = true;
     (async () => {
-      const rt = getStoredRefreshToken();
+      const rt = getAccessToken() ? null : getStoredRefreshToken();
       try {
         if (rt) {
-          const pair = await apiRequest<TokenPairResponse>("/auth/refresh", {
-            method: "POST",
-            body: { refresh_token: rt },
-            skipAuth: true,
-          });
-          setAuthTokens(pair);
+          await attemptTokenRefresh();
         }
         const profile = await apiRequest<UserProfile>("/auth/me");
         if (active) setUser(profile);
-      } catch {
-        setAuthTokens(null);
-        if (active) setUser(null);
+      } catch (err) {
+        const refused = err instanceof ApiError && err.status === 401;
+        // Keep the saved session when the server is only unreachable, for example while it restarts.
+        if (refused) setAuthTokens(null);
+        if (active) {
+          setUser(null);
+          setNeedsLogin(refused);
+        }
       } finally {
         if (active) setIsLoading(false);
       }
@@ -116,6 +123,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setAuthTokens(null);
       setUser(null);
+      setNeedsLogin(true);
     }
   }, []);
 
@@ -135,6 +143,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         isLoading,
         isAuthenticated: Boolean(user),
+        needsLogin,
         login,
         register,
         logout,

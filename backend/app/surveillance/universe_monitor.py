@@ -1,9 +1,9 @@
-"""UniverseMonitor tracking eligible market coverage and non-starving instrument queues."""
+"""UniverseMonitor: which watchlist stocks to check, and their latest surveillance state."""
 
 from datetime import datetime, timezone
 import hashlib
 
-from app.entitlements.enums import DataAccessScope, DataClassification
+from app.entitlements.enums import DataAccessScope
 from app.market_data.confirmation.service import MultiTimeframeConfirmationService
 from app.market_data.flow_scoring.service import FlowStrengthScoringService
 from app.market_data.institutional.service import InstitutionalActivityService
@@ -11,7 +11,7 @@ from app.surveillance.schemas import SurveillanceStockStateSchema, ValidatedStoc
 
 
 class UniverseMonitor:
-    """Maintains eligible market universe and per-scope stock surveillance state."""
+    """Lists the watchlist stocks to check and keeps each user's latest state for them."""
 
     def __init__(
         self,
@@ -33,53 +33,28 @@ class UniverseMonitor:
         scope: DataAccessScope,
         watchlist_keys: set[str],
     ) -> list[str]:
-        """Return unique instrument keys with priority watchlist items first and fair universe budget."""
-        universe: set[str] = set(watchlist_keys)
+        """Return the watchlist instruments. Surveillance never scans the rest of the market."""
+        return sorted(watchlist_keys)
 
-        if self.institutional_service is not None:
-            for cand in self.institutional_service.engine.list_candidates():
-                if scope != DataAccessScope.PERSONAL and cand.data_classification == DataClassification.PERSONAL_RESTRICTED:
-                    continue
-                universe.add(cand.provider_instrument_key)
+    def forget_unwatched(self, owner_scope_key: str, watchlist_keys: set[str]) -> list[str]:
+        """Drop saved states of instruments that are no longer on a watchlist, and return their keys."""
+        gone = [k for (o, k) in self._states if o == owner_scope_key and k not in watchlist_keys]
+        for key in gone:
+            for store in (self._states, self._processed_digests, self._previous_scores):
+                store.pop((owner_scope_key, key), None)
+        return gone
 
-        if self.flow_strength_service is not None:
-            for sc in self.flow_strength_service.engine.list_latest_scores():
-                if scope != DataAccessScope.PERSONAL and sc.data_classification == DataClassification.PERSONAL_RESTRICTED:
-                    continue
-                universe.add(sc.provider_instrument_key)
-
-        if self.confirmation_service is not None:
-            for conf in self.confirmation_service.engine.list_latest():
-                if scope != DataAccessScope.PERSONAL and conf.data_classification == DataClassification.PERSONAL_RESTRICTED:
-                    continue
-                universe.add(conf.provider_instrument_key)
-
-        priority_sorted = sorted(k for k in universe if k in watchlist_keys)
-        non_priority_sorted = sorted(k for k in universe if k not in watchlist_keys)
-
-        # Interleave so background universe never starves even under very large watchlists
-        if not priority_sorted or not non_priority_sorted:
-            return priority_sorted + non_priority_sorted
-
-        ordered: list[str] = []
-        p_idx = 0
-        u_idx = 0
-        while p_idx < len(priority_sorted) or u_idx < len(non_priority_sorted):
-            for _ in range(3):
-                if p_idx < len(priority_sorted):
-                    ordered.append(priority_sorted[p_idx])
-                    p_idx += 1
-            if u_idx < len(non_priority_sorted):
-                ordered.append(non_priority_sorted[u_idx])
-                u_idx += 1
-        return ordered
+    def forget_evaluations(self, owner_scope_key: str) -> None:
+        for key in [k for k in self._processed_digests if k[0] == owner_scope_key]:
+            del self._processed_digests[key]
 
     def compute_signal_digest(self, signal: ValidatedStockSignal) -> str:
         raw = (
             f"{signal.instrument_key}|{signal.direction.value}|{signal.buying_score:.2f}|"
             f"{signal.selling_score:.2f}|{signal.evidence_confidence:.2f}|"
             f"{signal.confirmed_timeframes_count}|{signal.watchlist_priority}|"
-            f"{signal.data_provenance.kind.value}|{signal.persistence_windows}"
+            f"{signal.data_provenance.kind.value}|{signal.persistence_windows}|"
+            f"{signal.evidence.freshness}|{signal.data_provenance.source_watermark}"
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
@@ -98,7 +73,13 @@ class UniverseMonitor:
         key = (owner_scope_key, signal.instrument_key)
         self._processed_digests[key] = self.compute_signal_digest(signal)
         self._previous_scores[key] = signal.activity_score
-        state = SurveillanceStockStateSchema(
+        state = self.build_state(signal, active_alert_count=active_alert_count)
+        self._states[key] = state
+        return state
+
+    @staticmethod
+    def build_state(signal: ValidatedStockSignal, *, active_alert_count: int = 0) -> SurveillanceStockStateSchema:
+        return SurveillanceStockStateSchema(
             instrument_key=signal.instrument_key,
             symbol=signal.symbol,
             exchange=signal.exchange,
@@ -117,10 +98,9 @@ class UniverseMonitor:
             detector_contributions=signal.detector_contributions,
             timeframe_confirmations=signal.timeframe_confirmations,
             data_provenance=signal.data_provenance,
+            evidence=signal.evidence,
             last_evaluated_at=signal.evaluated_at or datetime.now(timezone.utc),
         )
-        self._states[key] = state
-        return state
 
     def get_previous_score(self, owner_scope_key: str, instrument_key: str) -> float | None:
         return self._previous_scores.get((owner_scope_key, instrument_key))

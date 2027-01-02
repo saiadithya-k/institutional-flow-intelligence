@@ -16,6 +16,7 @@ from app.database.redis import create_redis_client
 from app.database.session import create_db_engine, create_session_factory
 from app.events_backbone.dead_letter_store import DeadLetterStore
 from app.events_backbone.service import EventBackboneService
+from app.global_terminal.service import build_global_terminal
 from app.market_data.fx.updates import update_fx_rates
 from app.market_data.providers.alpaca.provider import AlpacaProvider
 from app.market_data.providers.alpaca.websocket import AlpacaWebSocketManager
@@ -42,6 +43,7 @@ from app.market_data.orchestration.engine_stages import PipelineEngines
 from app.market_data.orchestration.service import IntelligencePipelineService
 from app.market_data.orchestration.state_store import restore_engines, save_state
 from app.fundamental.evidence import EvidenceIntelligenceService
+from app.fundamental.llm.schemas import LocalLLMConfig
 from app.fundamental.llm import LocalAIGatewayService
 from app.fundamental.service import FundamentalDataService
 from app.monitoring.service import PipelineMonitoringService
@@ -51,6 +53,7 @@ from app.market_data.scheduler.service import WindowSchedulerService
 from app.market_data.signals.schemas import FlowSignalRecord
 from app.market_data.signals.service import InstitutionalFlowSignalService
 from app.market_data.providers.upstox.provider import UpstoxProvider
+from app.market_data.quotes.service import LiveQuoteService
 from app.market_data.providers.upstox.websocket import UpstoxWebSocketManager
 from app.market_data.quality.quality_engine import MarketDataQualityEngine
 
@@ -153,6 +156,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.entitlement_registry = entitlement_registry
     app.state.data_access_policy_service = data_access_policy_service
     app.state.upstox_provider = upstox_provider
+    app.state.live_quote_service = LiveQuoteService(
+        settings=settings,
+        policy_service=data_access_policy_service,
+        session_factory=db_session_factory,
+        upstox_client=upstox_provider.client,
+        alpaca_client=alpaca_provider.client,
+    )
     app.state.upstox_ws_manager = upstox_ws_manager
     app.state.quality_engine = MarketDataQualityEngine()
     app.state.trade_flow_service = TradeFlowClassificationService(
@@ -265,7 +275,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         policy_service=data_access_policy_service,
         event_backbone=app.state.event_backbone_service,
     )
-    app.state.local_llm_gateway = LocalAIGatewayService()
+    app.state.local_llm_gateway = LocalAIGatewayService(
+        config=LocalLLMConfig(
+            base_url=settings.LOCAL_LLM_BASE_URL,
+            model_name=settings.LOCAL_LLM_MODEL,
+            timeout_seconds=settings.LOCAL_LLM_TIMEOUT_SECONDS,
+            max_retries=0,
+        )
+    )
     from app.backtesting.service import BacktestingService
     from app.paper_trading.refresh import refresh_paper_accounts
     from app.paper_trading.service import PaperTradingService
@@ -308,6 +325,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         event_backbone=app.state.event_backbone_service,
         monitoring_service=app.state.monitoring_service,
     )
+    from app.intelligence.service import StockIntelligenceService
     from app.surveillance.service import InstitutionalSurveillanceService
 
     app.state.surveillance_service = InstitutionalSurveillanceService(
@@ -317,6 +335,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         flow_strength_service=app.state.flow_strength_service,
         confirmation_service=app.state.confirmation_service,
         event_backbone=app.state.event_backbone_service,
+        session_factory=db_session_factory,
     )
     app.state.agent_bootstrap = AgentAndWorkerRuntimeBootstrap(
         settings=settings,
@@ -333,12 +352,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_client=redis_client,
     )
     app.state.agent_bootstrap.surveillance_service = app.state.surveillance_service
+    app.state.intelligence_service = StockIntelligenceService(
+        policy_service=data_access_policy_service,
+        surveillance=app.state.surveillance_service,
+        local_ai=app.state.local_llm_gateway,
+        session_factory=db_session_factory,
+    )
+    app.state.agent_bootstrap.add_job(
+        "update stock intelligence", 60 * 60, app.state.intelligence_service.refresh_watchlists
+    )
     tick = settings.SCHEDULER_TICK_INTERVAL_SECONDS
     app.state.agent_bootstrap.add_job(
         "check waiting paper orders",
         tick,
         lambda: refresh_paper_accounts(db_session_factory, app.state.paper_trading_service),
     )
+    app.state.global_terminal = build_global_terminal(
+        settings=settings,
+        session_factory=db_session_factory,
+        own_quotes=app.state.live_quote_service,
+        sec_provider=sec_edgar_provider,
+        watched=lambda user_id: app.state.surveillance_service.watchlists.get_priority_instrument_keys(owner_user_id=user_id),
+    )
+    app.state.agent_bootstrap.add_job("check price alerts", 60, app.state.global_terminal.check_alerts)
     app.state.agent_bootstrap.add_job("save failed events", tick, dead_letter_store.retry_unsaved)
     if settings.FRANKFURTER_ENABLED:
         app.state.agent_bootstrap.add_job(
@@ -397,6 +433,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await alpaca_ws_manager.stop()
         await upstox_ws_manager.stop()
         await app.state.agent_bootstrap.stop()
+        await app.state.global_terminal.aclose()
         await binance_provider.rest_client.aclose()
         await twelve_data_provider.client.aclose()
         await alpaca_provider.client.aclose()

@@ -69,10 +69,10 @@ class BacktestConfigRequest(BaseModel):
     fixed_quantity: Decimal = Field(default=Decimal("10"), gt=0)
     position_size_pct: Decimal = Field(default=Decimal("0.10"), gt=0, le=1)
     entry_strength_threshold: float = Field(default=60.0, ge=0.0, le=100.0)
-    exit_after_bars: int = Field(default=3, ge=1, le=500)
+    exit_after_bars: int = Field(default=3, ge=1, le=100_000)
     cost_config: TransactionCostConfig = Field(default_factory=TransactionCostConfig)
     regime_config: RegimeConfig = Field(default_factory=RegimeConfig)
-    annualization_periods: int = Field(default=252, ge=1, le=365)
+    annualization_periods: int = Field(default=252, ge=1, le=525_600)
     risk_free_rate: float = Field(default=0.0, ge=0.0, le=0.2)
     forward_horizons: list[int] = Field(default_factory=lambda: [1, 3, 5])
 

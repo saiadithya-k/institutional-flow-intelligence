@@ -56,3 +56,5 @@ class AgentRuntimeMetrics(BaseModel):
     last_successful_execution_at: datetime | None = None
     last_duration_ms: float = 0.0
     last_error: str | None = None
+    last_output: dict[str, Any] = Field(default_factory=dict)
+    last_warnings: list[str] = Field(default_factory=list)

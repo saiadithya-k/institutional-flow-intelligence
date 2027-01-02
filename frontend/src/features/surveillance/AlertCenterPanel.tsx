@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { DrawerPanel } from "@/components/ui/DrawerPanel";
 import { EmptyState, LoadingSkeleton } from "@/components/ui/StatePanels";
+import { EvidenceDetailView, LifecycleSteps } from "./EvidenceView";
 import { AlertHistoryEntry, SurveillanceAlert } from "./types";
 
 interface AlertCenterPanelProps {
@@ -27,18 +28,16 @@ type AlertFilter =
   | "ACKNOWLEDGED"
   | "RESOLVED"
   | "BUY"
-  | "SELL"
-  | "WATCHLIST";
+  | "SELL";
 
 const FILTERS: Array<{ id: AlertFilter; label: string }> = [
-  { id: "ALL", label: "All Alerts" },
-  { id: "ACTIVE", label: "Active" },
+  { id: "ALL", label: "All" },
+  { id: "ACTIVE", label: "Open" },
   { id: "UNREAD", label: "Unread" },
   { id: "ACKNOWLEDGED", label: "Acknowledged" },
   { id: "RESOLVED", label: "Resolved" },
-  { id: "BUY", label: "Buy-Side" },
-  { id: "SELL", label: "Sell-Side" },
-  { id: "WATCHLIST", label: "Watchlist Only" },
+  { id: "BUY", label: "Buying" },
+  { id: "SELL", label: "Selling" },
 ];
 
 export const AlertCenterPanel: React.FC<AlertCenterPanelProps> = ({
@@ -67,7 +66,6 @@ export const AlertCenterPanel: React.FC<AlertCenterPanelProps> = ({
       if (filter === "RESOLVED") return a.lifecycle_state === "RESOLVED";
       if (filter === "BUY") return a.direction === "BUY";
       if (filter === "SELL") return a.direction === "SELL";
-      if (filter === "WATCHLIST") return a.watchlist_priority;
       return true;
     });
   }, [alerts, filter, symbolSearch]);
@@ -125,8 +123,8 @@ export const AlertCenterPanel: React.FC<AlertCenterPanelProps> = ({
         ) : filtered.length === 0 ? (
           <div className="p-6">
             <EmptyState
-              title="No surveillance alerts match this filter"
-              description="Alerts only activate when validated multi-detector institutional activity evidence clears configured thresholds."
+              title="No alerts match this filter"
+              description="An alert becomes active only when independent evidence agrees and the activity lasts."
               kind="no_records"
             />
           </div>
@@ -169,11 +167,6 @@ export const AlertCenterPanel: React.FC<AlertCenterPanelProps> = ({
                         <div>
                           <div className="font-semibold text-[#f5f2ef] flex items-center gap-1.5">
                             {a.symbol}
-                            {a.watchlist_priority && (
-                              <span className="text-[10px] text-[#f19b65] border border-[#e07b42]/30 px-1 rounded">
-                                WL
-                              </span>
-                            )}
                           </div>
                           <div className="text-[10px] text-[#8c857e]">{a.exchange}</div>
                         </div>
@@ -249,7 +242,7 @@ export const AlertCenterPanel: React.FC<AlertCenterPanelProps> = ({
       <DrawerPanel
         open={Boolean(selectedAlert)}
         onClose={() => onSelectAlert(null)}
-        title={selectedAlert ? `${selectedAlert.symbol} (${selectedAlert.exchange}) — Explainability` : ""}
+        title={selectedAlert ? `${selectedAlert.symbol} (${selectedAlert.exchange}) — why this alert` : ""}
         subtitle={selectedAlert ? `${selectedAlert.category.replace(/_/g, " ")} · Policy v${selectedAlert.policy_version}` : undefined}
       >
         {selectedAlert && (
@@ -275,6 +268,9 @@ export const AlertCenterPanel: React.FC<AlertCenterPanelProps> = ({
                 </div>
               </div>
             </div>
+
+            <LifecycleSteps state={selectedAlert.lifecycle_state} history={history} />
+            {selectedAlert.evidence && <EvidenceDetailView evidence={selectedAlert.evidence} />}
 
             {/* Activation reason + Provenance guard */}
             <div className="p-3.5 rounded-lg bg-[#0b0a09] border border-white/[0.08] space-y-2">

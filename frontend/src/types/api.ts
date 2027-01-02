@@ -82,6 +82,8 @@ export interface AgentTelemetryItem {
   last_successful_execution_at: string | null;
   last_duration_ms: number;
   last_error: string | null;
+  last_output?: Record<string, unknown>;
+  last_warnings?: string[];
 }
 
 export interface SchedulerSnapshot {

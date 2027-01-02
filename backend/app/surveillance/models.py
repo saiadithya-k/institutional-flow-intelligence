@@ -104,6 +104,7 @@ class SurveillanceStockState(Base):
     detector_contributions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     timeframe_confirmations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    evidence_detail: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     last_evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now, onupdate=_utc_now
@@ -175,6 +176,7 @@ class SurveillanceAlert(Base):
     detector_contributions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     timeframe_confirmations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    evidence_detail: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     provenance_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="INFERRED_ACTIVITY")
     is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -16,8 +16,11 @@ from app.market_data.institutional.enums import CandidateLifecycleStatus, Detect
 from app.market_data.institutional.schemas import InstitutionalActivityCandidateSchema
 from app.market_data.institutional.service import InstitutionalActivityService
 from app.surveillance.enums import ProvenanceKind, SurveillanceDirection
+from app.surveillance.evidence import build_evidence_detail, stale_after_seconds
+from app.surveillance.instrument_keys import key_matches
 from app.surveillance.schemas import (
     DetectorContributionItem,
+    EvidenceDetail,
     ProvenancePayload,
     TimeframeConfirmationItem,
     ValidatedStockSignal,
@@ -71,6 +74,8 @@ class SignalValidationEngine:
         watchlist_priority: bool = False,
         previous_activity_score: float | None = None,
         previous_persistence: int = 0,
+        previous_as_of: datetime | None = None,
+        previous_direction: SurveillanceDirection | None = None,
         symbol_override: str | None = None,
         exchange_override: str | None = None,
         market_override: str | None = None,
@@ -137,7 +142,15 @@ class SignalValidationEngine:
                 now=now,
             )
 
-        best_score = self._pick_best_score(scores)
+        best_score = self._pick_best_score(scores, now)
+        if best_score is not None:
+            # An old detector result must not support a current score.
+            candidates = [
+                c
+                for c in candidates
+                if c.source_watermark is None
+                or (now - c.source_watermark).total_seconds() <= stale_after_seconds(c.timeframe)
+            ]
         buying_score = round(best_score.buying_strength, 2) if best_score else 0.0
         selling_score = round(best_score.selling_strength, 2) if best_score else 0.0
         activity_intensity = round(best_score.activity_intensity, 2) if best_score else 0.0
@@ -173,10 +186,34 @@ class SignalValidationEngine:
             now=now,
         )
 
-        active_persistence = previous_persistence + 1 if activity_score >= 50.0 else 0
-        if confirmations:
-            mtf_persistence = max((c.consecutive_aligned_evaluations for c in confirmations), default=0)
-            active_persistence = max(active_persistence, mtf_persistence)
+        as_of = provenance.source_watermark
+        active_persistence = self._count_persistent_windows(
+            best_score=best_score,
+            direction=direction,
+            activity_score=activity_score,
+            confirmations=confirmations,
+            as_of=as_of,
+            previous_persistence=previous_persistence,
+            previous_as_of=previous_as_of,
+            previous_direction=previous_direction,
+        )
+        timeframe = best_score.timeframe if best_score else (candidates[0].timeframe if candidates else "5m")
+        is_stale = as_of is not None and (now - as_of).total_seconds() > stale_after_seconds(timeframe)
+        evidence = build_evidence_detail(
+            provider_code=provider_code,
+            direction=direction,
+            activity_score=activity_score,
+            persistence_windows=active_persistence,
+            best_score=best_score,
+            candidates=candidates,
+            detectors=detector_items,
+            timeframes=tf_items,
+            as_of=as_of,
+            is_delayed=provenance.delayed,
+            is_stale=is_stale,
+            is_synthetic=provenance.synthetic,
+            now=now,
+        )
 
         return ValidatedStockSignal(
             instrument_key=instrument_key,
@@ -198,9 +235,63 @@ class SignalValidationEngine:
             detector_contributions=detector_items,
             timeframe_confirmations=tf_items,
             data_provenance=provenance,
+            evidence=evidence,
             data_classification=data_cls,
             evaluated_at=now,
         )
+
+    def _count_persistent_windows(
+        self,
+        *,
+        best_score: FlowStrengthScoreResult | None,
+        direction: SurveillanceDirection,
+        activity_score: float,
+        confirmations: list[MultiTimeframeConfirmationResult],
+        as_of: datetime | None,
+        previous_persistence: int,
+        previous_as_of: datetime | None,
+        previous_direction: SurveillanceDirection | None,
+    ) -> int:
+        """Count how many different data windows in a row showed this activity.
+
+        Checking the same window again is not new evidence, so it never raises the count.
+        """
+        if activity_score < 50.0 or direction not in (SurveillanceDirection.BUY, SurveillanceDirection.SELL):
+            return 0
+        if best_score is not None and self.flow_strength_service is not None:
+            history = self.flow_strength_service.engine.get_instrument_history(
+                best_score.provider_instrument_key, timeframe=best_score.timeframe
+            )
+            by_window = {
+                h.window_end: h for h in history if h.provider_code == best_score.provider_code
+            }
+            if len(by_window) >= 2:
+                count = 0
+                for end in sorted(by_window, reverse=True):
+                    h = by_window[end]
+                    side, other = (
+                        (h.buying_strength, h.selling_strength)
+                        if direction == SurveillanceDirection.BUY
+                        else (h.selling_strength, h.buying_strength)
+                    )
+                    if side < 50.0 or side < other + 5.0:
+                        break
+                    count += 1
+                return max(1, count)
+        if previous_direction == direction and previous_persistence > 0:
+            is_new_window = as_of is not None and (previous_as_of is None or as_of > previous_as_of)
+            seen = previous_persistence + (1 if is_new_window else 0)
+        else:
+            seen = 1
+        aligned = max(
+            (
+                c.consecutive_aligned_evaluations
+                for c in confirmations
+                if _map_direction(c.overall_direction.value) == direction
+            ),
+            default=0,
+        )
+        return max(seen, aligned)
 
     def _matching_candidates(
         self, instrument_key: str, scope: DataAccessScope
@@ -211,8 +302,8 @@ class SignalValidationEngine:
         out = [
             c
             for c in cands
-            if c.provider_instrument_key == instrument_key
-            and c.lifecycle_status.value not in ("INVALIDATED", "EXPIRED", "ARCHIVED")
+            if key_matches(instrument_key, c.provider_instrument_key, market=c.market)
+            and c.lifecycle_status not in (CandidateLifecycleStatus.INVALIDATED, CandidateLifecycleStatus.RESOLVED)
         ]
         if scope != DataAccessScope.PERSONAL:
             out = [c for c in out if c.data_classification != DataClassification.PERSONAL_RESTRICTED]
@@ -221,7 +312,11 @@ class SignalValidationEngine:
     def _matching_scores(self, instrument_key: str, scope: DataAccessScope) -> list[FlowStrengthScoreResult]:
         if self.flow_strength_service is None:
             return []
-        scores = self.flow_strength_service.engine.get_instrument_scores(instrument_key)
+        scores = [
+            s
+            for s in self.flow_strength_service.engine.list_latest_scores()
+            if key_matches(instrument_key, s.provider_instrument_key, exchange=s.exchange, market=s.market)
+        ]
         if scope != DataAccessScope.PERSONAL:
             scores = [s for s in scores if s.data_classification != DataClassification.PERSONAL_RESTRICTED]
         return scores
@@ -234,7 +329,7 @@ class SignalValidationEngine:
         items = [
             c
             for c in self.confirmation_service.engine.list_latest()
-            if c.provider_instrument_key == instrument_key
+            if key_matches(instrument_key, c.provider_instrument_key, exchange=c.exchange, market=c.market)
         ]
         if scope != DataAccessScope.PERSONAL:
             items = [c for c in items if c.data_classification != DataClassification.PERSONAL_RESTRICTED]
@@ -287,12 +382,19 @@ class SignalValidationEngine:
         return DataClassification.LICENSED_RESTRICTED
 
     @staticmethod
-    def _pick_best_score(scores: list[FlowStrengthScoreResult]) -> FlowStrengthScoreResult | None:
-        valid = [s for s in scores if s.score_status not in (ScoreStatus.INVALID, ScoreStatus.UNSUPPORTED_PROVIDER)]
-        pool = valid or scores
-        if not pool:
+    def _pick_best_score(scores: list[FlowStrengthScoreResult], now: datetime) -> FlowStrengthScoreResult | None:
+        """Use the strongest usable score, and prefer current windows over old ones."""
+        usable = [s for s in scores if s.score_status in (ScoreStatus.READY, ScoreStatus.PROVISIONAL, ScoreStatus.STALE)]
+        if not usable:
             return None
-        return max(pool, key=lambda s: max(s.buying_strength, s.selling_strength))
+
+        def is_current(s: FlowStrengthScoreResult) -> bool:
+            return (
+                s.score_status != ScoreStatus.STALE
+                and (now - s.window_end).total_seconds() <= stale_after_seconds(s.timeframe)
+            )
+
+        return max(usable, key=lambda s: (is_current(s), max(s.buying_strength, s.selling_strength)))
 
     @staticmethod
     def _resolve_direction(
@@ -321,8 +423,8 @@ class SignalValidationEngine:
         by_name: dict[str, DetectorContributionItem] = {}
         for cand in candidates:
             for ev in cand.evidence_records:
-                if ev.status == DetectorStatus.NOT_TRIGGERED:
-                    continue
+                if ev.status != DetectorStatus.TRIGGERED:
+                    continue  # "Not enough data" is not evidence.
                 conf_pct = round(ev.confidence_score * 100.0 if ev.confidence_score <= 1.0 else ev.confidence_score, 2)
                 prev = by_name.get(ev.detector_name)
                 if prev is None or conf_pct > prev.confidence_score:
@@ -384,10 +486,15 @@ class SignalValidationEngine:
         candidates: list[InstitutionalActivityCandidateSchema],
         now: datetime,
     ) -> ProvenancePayload:
-        watermark = (best_score.source_watermark if best_score else None) or (
-            candidates[0].source_watermark if candidates else None
+        watermark = (
+            (best_score.source_watermark or best_score.window_end)
+            if best_score
+            else max((c.source_watermark for c in candidates if c.source_watermark), default=None)
         )
-        is_synthetic = any("synthetic" in (c.entitlement_reference or "").lower() for c in candidates)
+        references = [c.entitlement_reference for c in candidates]
+        if best_score is not None:
+            references.append(best_score.entitlement_reference)
+        is_synthetic = any("synthetic" in (r or "").lower() for r in references)
         is_delayed = False
         if watermark is not None and (now - watermark).total_seconds() > self.delayed_threshold_seconds:
             is_delayed = True
@@ -395,7 +502,10 @@ class SignalValidationEngine:
             is_delayed = True
 
         cap = get_provider_trade_capability(provider_code) if provider_code != "UNKNOWN" else None
-        verified_exec = bool(cap and cap.trade_level_supported and not is_synthetic and not is_delayed)
+        # Without a timestamp the data's age is unknown, so it cannot count as verified.
+        verified_exec = bool(
+            cap and cap.trade_level_supported and watermark is not None and not is_synthetic and not is_delayed
+        )
 
         if is_synthetic:
             kind = ProvenanceKind.SYNTHETIC
@@ -453,5 +563,6 @@ class SignalValidationEngine:
                 unavailable=True,
                 note=note,
             ),
+            evidence=EvidenceDetail(missing=[note], why=["There is no usable data for this stock right now."]),
             evaluated_at=now,
         )

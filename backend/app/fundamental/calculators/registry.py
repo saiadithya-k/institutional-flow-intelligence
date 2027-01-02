@@ -27,6 +27,17 @@ from app.fundamental.calculators.valuation import calculate_valuation
 from app.fundamental.enums import AccountingScope, PeriodType
 
 
+def _index_one_year_before(bundles: list[PeriodFactBundle], idx: int) -> int | None:
+    """Find the period that ended about one year earlier. A gap in the filings gives None, not a wrong year."""
+    end = bundles[idx].period_end
+    best = None
+    for i in range(idx):
+        days = (end - bundles[i].period_end).days
+        if 335 <= days <= 395:
+            best = i
+    return best
+
+
 class FundamentalAnalysisResult(BaseModel):
     """Complete deterministic M3.2 output for an instrument."""
 
@@ -101,7 +112,8 @@ class FundamentalCalculationEngine:
 
         annual_metrics_by_period: list[list[CalculatedMetric]] = []
         for idx, b in enumerate(annual_bundles):
-            prior = annual_bundles[idx - 1] if idx > 0 else None
+            prior_idx = _index_one_year_before(annual_bundles, idx)
+            prior = annual_bundles[prior_idx] if prior_idx is not None else None
             annual_metrics_by_period.append(
                 self._compute_bundle_metrics(
                     b, yoy_prior=prior, series=annual_bundles[: idx + 1], as_of=as_of
@@ -111,14 +123,8 @@ class FundamentalCalculationEngine:
         quarterly_metrics_by_period: list[list[CalculatedMetric]] = []
         for idx, b in enumerate(quarterly_bundles):
             seq_prior = quarterly_bundles[idx - 1] if idx > 0 else None
-            yoy_prior = next(
-                (
-                    cand
-                    for cand in quarterly_bundles[:idx]
-                    if cand.fiscal_quarter == b.fiscal_quarter and cand.financial_year != b.financial_year
-                ),
-                None,
-            )
+            yoy_idx = _index_one_year_before(quarterly_bundles, idx)
+            yoy_prior = quarterly_bundles[yoy_idx] if yoy_idx is not None else None
             quarterly_metrics_by_period.append(
                 self._compute_bundle_metrics(
                     b,
@@ -141,29 +147,24 @@ class FundamentalCalculationEngine:
 
         anomalies: list[FinancialAnomalyFlag] = []
         if annual_bundles:
+            prior_idx = _index_one_year_before(annual_bundles, len(annual_bundles) - 1)
             anomalies.extend(
                 detect_financial_anomalies(
                     curr=annual_bundles[-1],
-                    prior=annual_bundles[-2] if len(annual_bundles) >= 2 else None,
+                    prior=annual_bundles[prior_idx] if prior_idx is not None else None,
                     curr_metrics=latest_annual,
-                    prior_metrics=annual_metrics_by_period[-2] if len(annual_metrics_by_period) >= 2 else None,
+                    prior_metrics=annual_metrics_by_period[prior_idx] if prior_idx is not None else None,
                 )
             )
         if quarterly_bundles:
-            q_prior = next(
-                (
-                    cand
-                    for cand in quarterly_bundles[:-1]
-                    if cand.fiscal_quarter == quarterly_bundles[-1].fiscal_quarter
-                ),
-                quarterly_bundles[-2] if len(quarterly_bundles) >= 2 else None,
-            )
+            # Compare with the same quarter a year earlier, so seasonal swings do not look like problems.
+            prior_idx = _index_one_year_before(quarterly_bundles, len(quarterly_bundles) - 1)
             anomalies.extend(
                 detect_financial_anomalies(
                     curr=quarterly_bundles[-1],
-                    prior=q_prior,
+                    prior=quarterly_bundles[prior_idx] if prior_idx is not None else None,
                     curr_metrics=latest_quarterly,
-                    prior_metrics=quarterly_metrics_by_period[-2] if len(quarterly_metrics_by_period) >= 2 else None,
+                    prior_metrics=quarterly_metrics_by_period[prior_idx] if prior_idx is not None else None,
                     annual_metrics=latest_annual,
                 )
             )

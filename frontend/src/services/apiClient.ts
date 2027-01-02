@@ -45,7 +45,11 @@ export function getAccessToken(): string | null {
   return inMemoryAccessToken;
 }
 
-async function attemptTokenRefresh(): Promise<string | null> {
+/**
+ * Each refresh token works once, and using it twice ends the session on the server.
+ * So every caller shares one request. Call this instead of /auth/refresh.
+ */
+export async function attemptTokenRefresh(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   const rt = getStoredRefreshToken();
   if (!rt) return null;

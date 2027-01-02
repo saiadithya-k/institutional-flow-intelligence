@@ -57,6 +57,36 @@ class ProvenancePayload(BaseModel):
     )
 
 
+class ActivityPatternItem(BaseModel):
+    pattern: str
+    label: str
+    direction: SurveillanceDirection = SurveillanceDirection.UNKNOWN
+    confidence: float = 0.0
+    timeframe: str = ""
+
+
+class EvidenceDetail(BaseModel):
+    """Separates measured facts from inference, and states freshness, reliability and gaps."""
+
+    patterns: list[ActivityPatternItem] = Field(default_factory=list)
+    why: list[str] = Field(default_factory=list)
+    measured: list[str] = Field(default_factory=list)
+    inferred: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    freshness: str = "UNKNOWN"  # FRESH, DELAYED, STALE, UNKNOWN
+    age_seconds: float | None = None
+    as_of: datetime | None = None
+    source_reliability: str = "NONE"  # HIGH, MEDIUM, LOW, NONE
+    source_reliability_reason: str = "No data."
+    trade_level_source: bool = False
+    has_baseline: bool = True  # False while there is too little history to know what is normal.
+    supporting_detectors: int = 0
+    opposing_detectors: int = 0
+    agreeing_timeframes: list[str] = Field(default_factory=list)
+    opposing_timeframes: list[str] = Field(default_factory=list)
+    notice: str = ""
+
+
 class ValidatedStockSignal(BaseModel):
     """Unified read-only validation output consumed by Policy & Lifecycle managers."""
 
@@ -79,6 +109,7 @@ class ValidatedStockSignal(BaseModel):
     detector_contributions: list[DetectorContributionItem] = Field(default_factory=list)
     timeframe_confirmations: list[TimeframeConfirmationItem] = Field(default_factory=list)
     data_provenance: ProvenancePayload = Field(default_factory=ProvenancePayload)
+    evidence: EvidenceDetail = Field(default_factory=EvidenceDetail)
     data_classification: DataClassification = DataClassification.LICENSED_RESTRICTED
     evaluated_at: datetime = Field(default_factory=_utc_now)
 
@@ -102,6 +133,7 @@ class SurveillanceStockStateSchema(BaseModel):
     detector_contributions: list[DetectorContributionItem] = Field(default_factory=list)
     timeframe_confirmations: list[TimeframeConfirmationItem] = Field(default_factory=list)
     data_provenance: ProvenancePayload = Field(default_factory=ProvenancePayload)
+    evidence: EvidenceDetail = Field(default_factory=EvidenceDetail)
     last_evaluated_at: datetime = Field(default_factory=_utc_now)
 
 
@@ -146,6 +178,7 @@ class SurveillanceAlertSchema(BaseModel):
     detector_contributions: list[DetectorContributionItem] = Field(default_factory=list)
     timeframe_confirmations: list[TimeframeConfirmationItem] = Field(default_factory=list)
     data_provenance: ProvenancePayload = Field(default_factory=ProvenancePayload)
+    evidence: EvidenceDetail = Field(default_factory=EvidenceDetail)
     provenance_kind: ProvenanceKind = ProvenanceKind.INFERRED_ACTIVITY
     is_read: bool = False
     acknowledged_at: datetime | None = None
@@ -318,3 +351,26 @@ class StockInvestigationSchema(BaseModel):
     alerts: list[SurveillanceAlertSchema] = Field(default_factory=list)
     alert_history: list[AlertHistoryEntrySchema] = Field(default_factory=list)
     watchlist_memberships: list[str] = Field(default_factory=list)
+
+
+class SurveillanceIncidentSchema(BaseModel):
+    """All alerts about one stock and direction, shown as one incident."""
+
+    incident_key: str
+    instrument_key: str
+    symbol: str
+    exchange: str
+    market: str
+    direction: SurveillanceDirection
+    lifecycle_state: AlertLifecycleState
+    severity: AlertSeverity
+    headline_category: PolicyCategory
+    categories: list[PolicyCategory]
+    alert_ids: list[UUID]
+    unread_count: int = 0
+    activity_score: float = 0.0
+    evidence_confidence: float = 0.0
+    provenance_kind: ProvenanceKind = ProvenanceKind.INFERRED_ACTIVITY
+    evidence: EvidenceDetail = Field(default_factory=EvidenceDetail)
+    first_detected_at: datetime
+    last_updated_at: datetime

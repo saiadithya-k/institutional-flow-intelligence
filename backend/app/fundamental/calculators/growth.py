@@ -87,7 +87,8 @@ def calculate_growth(
     if curr.period_type == PeriodType.ANNUAL and annual_series and len(annual_series) >= 2:
         first = annual_series[0]
         last = annual_series[-1]
-        years = len(annual_series) - 1
+        # Count calendar years, not filings, so a missing year does not inflate the rate.
+        years = round((last.period_end - first.period_end).days / 365.25)
         f0 = first.get("REVENUE", "REVENUE_FROM_OPERATIONS")
         f1 = last.get("REVENUE", "REVENUE_FROM_OPERATIONS")
         if f0 is not None and f1 is not None and f0.value > 0 and f1.value > 0 and years >= 1:

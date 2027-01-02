@@ -21,6 +21,10 @@ import { StatusIndicator, StatusTone } from "@/components/ui/StatusIndicator";
 import { ErrorState } from "@/components/ui/StatePanels";
 import { useAuth } from "@/features/auth/AuthContext";
 import { PageTransition } from "@/lib/motion";
+import { SurveillanceIncident } from "@/features/surveillance/types";
+import { alertText } from "@/features/terminal/format";
+import type { PriceAlert } from "@/features/terminal/types";
+import { sentence } from "@/lib/labels";
 import { apiRequest } from "@/services/apiClient";
 import { InstrumentListResponse, MonitoringHealthResponse, PlatformHealthResponse } from "@/types/api";
 
@@ -92,6 +96,26 @@ export const AppShell: React.FC = () => {
     refetchInterval: 30_000,
     retry: 1,
   });
+
+  const canSeeAlerts = hasPermission("flow.read");
+  const incidentsQuery = useQuery({
+    queryKey: ["surveillance", "incidents"],
+    queryFn: ({ signal }) =>
+      apiRequest<{ items?: SurveillanceIncident[] }>("/surveillance/incidents", { signal }),
+    refetchInterval: 20_000,
+    enabled: canSeeAlerts,
+    retry: 1,
+  });
+  const openIncidents = incidentsQuery.data?.items ?? [];
+  const priceAlertsQuery = useQuery({
+    queryKey: ["global-terminal", "alerts"],
+    queryFn: ({ signal }) => apiRequest<PriceAlert[]>("/global-terminal/alerts", { signal }),
+    refetchInterval: 30_000,
+    enabled: Boolean(user?.is_super_admin),
+    retry: 1,
+  });
+  const firedPrices = (Array.isArray(priceAlertsQuery.data) ? priceAlertsQuery.data : []).filter((a) => a.state === "FIRED" && !a.seen_at);
+  const unreadIncidents = openIncidents.filter((i) => i.unread_count > 0).length + firedPrices.length;
 
   const trimmedQuery = searchQuery.trim();
   const instrumentSearchQ = useQuery({
@@ -334,17 +358,17 @@ export const AppShell: React.FC = () => {
 
         {/* Main Workspace Column */}
         <div className="flex-1 min-w-0 flex flex-col bg-[#0b0a09]">
-          <header className="h-[68px] px-6 border-b border-white/[0.05] flex items-center justify-between gap-3 shrink-0">
+          <header className="h-[68px] px-3 sm:px-6 border-b border-white/[0.05] flex items-center justify-between gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="flex-1 min-w-[200px] max-w-[340px] 2xl:max-w-[420px] h-10 px-4 rounded-xl bg-[#141210] border border-[#26201a] hover:border-[#3d3126] flex items-center justify-between text-xs text-[#857e76] transition-colors"
+              className="flex-1 min-w-0 sm:min-w-[200px] max-w-[340px] 2xl:max-w-[420px] h-10 px-4 rounded-xl bg-[#141210] border border-[#26201a] hover:border-[#3d3126] flex items-center justify-between text-xs text-[#857e76] transition-colors"
             >
               <span className="flex items-center gap-2.5 truncate">
                 <Search className="w-3.5 h-3.5 text-[#857e76] shrink-0" />
                 <span className="truncate">Search modules, instruments, or endpoints...</span>
               </span>
-              <kbd className="px-2 py-0.5 rounded-md bg-[#201c19] text-[10px] text-[#d6cfc7] border border-[#2e261f] font-mono shrink-0 ml-2">
+              <kbd className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-[#201c19] text-[10px] text-[#d6cfc7] border border-[#2e261f] font-mono shrink-0 ml-2">
                 ⌘ + Space
               </kbd>
             </button>
@@ -413,14 +437,71 @@ export const AppShell: React.FC = () => {
                   className="relative h-9 w-9 rounded-lg bg-[#141210] border border-[#26201a] hover:border-[#e07b42]/40 flex items-center justify-center text-[#b5ada5] hover:text-white transition-colors"
                 >
                   <Bell className="w-3.5 h-3.5" />
-                  {warningCount > 0 && (
-                    <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#fbbf24] ring-2 ring-[#141210]" />
+                  {unreadIncidents > 0 ? (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#e07b42] text-[10px] font-semibold text-white leading-4 text-center tabular-nums">
+                      {unreadIncidents}
+                    </span>
+                  ) : (
+                    warningCount > 0 && (
+                      <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#fbbf24] ring-2 ring-[#141210]" />
+                    )
                   )}
                 </button>
                 {notifOpen && (
                   <div className="absolute right-0 mt-2 w-80 terminal-panel p-4 shadow-2xl z-30 animate-panel-enter space-y-2.5">
+                    {canSeeAlerts && (
+                      <div className="pb-3 mb-1 border-b border-white/[0.07] space-y-1.5">
+                        <p className="text-xs font-semibold text-[#f5f2ef]">Activity alerts</p>
+                        {openIncidents.length === 0 ? (
+                          <p className="text-xs text-[#9c948c]">No open alerts in your watchlist.</p>
+                        ) : (
+                          openIncidents.slice(0, 5).map((i) => (
+                            <button
+                              key={i.incident_key}
+                              type="button"
+                              onClick={() => {
+                                setNotifOpen(false);
+                                navigate("/surveillance?view=alerts");
+                              }}
+                              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 -mx-2 rounded-lg text-xs hover:bg-white/[0.05]"
+                            >
+                              <span className="flex items-center gap-2">
+                                <span className={`w-1.5 h-1.5 rounded-full ${i.unread_count > 0 ? "bg-[#e07b42]" : "bg-white/20"}`} />
+                                <span className="font-semibold text-[#f5f2ef]">{i.symbol}</span>
+                                <span className={i.direction === "SELL" ? "text-[#f26b6b]" : "text-[#3ee08f]"}>
+                                  {i.direction === "SELL" ? "Selling" : i.direction === "BUY" ? "Buying" : "Activity"}
+                                </span>
+                              </span>
+                              <span className="text-[#9c948c]">{sentence(i.lifecycle_state)}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                    {firedPrices.length > 0 && (
+                      <div className="pb-3 mb-1 border-b border-white/[0.07] space-y-1.5">
+                        <p className="text-xs font-semibold text-[#f5f2ef]">Price alerts</p>
+                        {firedPrices.slice(0, 5).map((a) => (
+                          <p key={a.id} className="text-xs text-[#d6cfc7]">
+                            <b className="text-[#f5f2ef]">{a.symbol}</b> {alertText(a)}
+                          </p>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setNotifOpen(false);
+                            navigate("/terminal?cmd=ALRT");
+                            await apiRequest("/global-terminal/alerts/seen", { method: "POST" }).catch(() => undefined);
+                            void qc.invalidateQueries({ queryKey: ["global-terminal", "alerts"] });
+                          }}
+                          className="text-[11px] text-[#f19b65] hover:underline"
+                        >
+                          Open and mark as read
+                        </button>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold text-[#f5f2ef]">Runtime Diagnostics</p>
+                      <p className="text-xs font-semibold text-[#f5f2ef]">System</p>
                       <span className="text-[10px] font-mono text-[#8c857e]">
                         {monHealthQuery.data?.processing_status?.toUpperCase() ?? "UNKNOWN"}
                       </span>
@@ -428,7 +509,7 @@ export const AppShell: React.FC = () => {
                     {healthQuery.isError ? (
                       <p className="text-xs text-[#f26b6b]">Backend API unreachable.</p>
                     ) : warnings.length === 0 ? (
-                      <p className="text-xs text-[#3ee08f]">No active pipeline warnings or alerts.</p>
+                      <p className="text-xs text-[#3ee08f]">No system warnings.</p>
                     ) : (
                       <ul className="space-y-1.5">
                         {warnings.map((w) => (
@@ -450,7 +531,7 @@ export const AppShell: React.FC = () => {
                       }}
                       className="text-[11px] text-[#f19b65] hover:underline"
                     >
-                      Inspect in Pipeline Monitoring →
+                      Open Pipeline Monitoring
                     </button>
                   </div>
                 )}
@@ -485,10 +566,10 @@ export const AppShell: React.FC = () => {
                   </div>
                   <div className="text-left leading-tight hidden md:block">
                     <p className="text-xs font-semibold text-[#f5f2ef]">
-                      {user?.username ?? "IFI Research"}
+                      {user?.username ?? "Not logged in"}
                     </p>
                     <p className="text-[10px] text-[#857e76]">
-                      {user?.roles?.[0] ?? "LOCAL_WORKSPACE"}
+                      {user?.roles?.[0] ?? "No data is shown"}
                     </p>
                   </div>
                   <ChevronDown className="w-3.5 h-3.5 text-[#857e76] hidden md:block" />
@@ -608,6 +689,23 @@ export const AppShell: React.FC = () => {
                         })}
                       </div>
                     </div>
+                  )}
+
+                  {trimmedQuery.length >= 2 && hasPermission("market.read") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigate(`/terminal?cmd=${encodeURIComponent(trimmedQuery)}`);
+                        setSearchOpen(false);
+                        setSearchQuery("");
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-xs text-[#f5f2ef] hover:bg-white/[0.06]"
+                    >
+                      <span>
+                        Open <span className="font-mono font-semibold text-[#f19b65] uppercase">{trimmedQuery}</span> in Global Terminal
+                      </span>
+                      <Terminal className="w-3.5 h-3.5 text-[#8c857e]" />
+                    </button>
                   )}
 
                   {trimmedQuery.length >= 2 && (

@@ -49,12 +49,21 @@ class Settings(BaseSettings):
     WORKER_SHUTDOWN_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=120.0)
     SCHEDULER_TICK_INTERVAL_SECONDS: float = Field(default=30.0, gt=0.5, le=3600.0)
 
+    # Free local AI (Ollama). Only this computer may be used; "host.docker.internal" is this computer
+    # as seen from a Docker container.
+    LOCAL_LLM_BASE_URL: str = "http://127.0.0.1:11434"
+    LOCAL_LLM_MODEL: str = "llama3.2:3b"
+    LOCAL_LLM_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0.0, le=120.0)
+
     DISCOVERY_DEFAULT_PAGE_SIZE: int = Field(default=100, ge=1, le=5000)
     DISCOVERY_MAX_BATCH_SIZE: int = Field(default=5000, ge=1, le=50000)
     DISABLED_PROVIDERS: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # Providers whose terms the owner has read and accepted for this use: BINANCE, ALPACA.
+    # Providers whose terms the owner has read and accepted for this use: BINANCE, ALPACA, UPSTOX.
     # Leave it empty until then. A provider that is not listed stays blocked.
     ACCEPTED_PROVIDER_TERMS: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Commercial sources of the Global Terminal whose terms the owner has read and accepted for personal use.
+    # Public sources (governments, central banks, Wikipedia) need no entry.
+    GLOBAL_SOURCES_ACCEPTED: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # Add the starter list of exchanges, stocks, coins and sectors at startup if it is missing.
     LOAD_STARTER_LIST: bool = True
     # Live coins alone can add several GB of single trades a day. Older ones are deleted; results stay.
@@ -231,9 +240,23 @@ class Settings(BaseSettings):
         """Parse ACCEPTED_PROVIDER_TERMS and reject names it does not apply to."""
         items = value.split(",") if isinstance(value, str) else list(value or [])
         codes = [str(p).strip().upper() for p in items if str(p).strip()]
-        unknown = sorted(set(codes) - {"BINANCE", "ALPACA"})
+        unknown = sorted(set(codes) - {"BINANCE", "ALPACA", "UPSTOX"})
         if unknown:
-            raise ValueError(f"ACCEPTED_PROVIDER_TERMS supports only BINANCE and ALPACA, not {unknown}.")
+            raise ValueError(f"ACCEPTED_PROVIDER_TERMS supports only BINANCE, ALPACA and UPSTOX, not {unknown}.")
+        return codes
+
+    @field_validator("GLOBAL_SOURCES_ACCEPTED", mode="before")
+    @classmethod
+    def parse_global_sources(cls, value: Any) -> list[str]:
+        """Parse GLOBAL_SOURCES_ACCEPTED and reject names that do not exist, so a typing mistake is noticed."""
+        from app.global_terminal.sources import SOURCES
+
+        items = value.split(",") if isinstance(value, str) else list(value or [])
+        codes = [str(p).strip().upper() for p in items if str(p).strip()]
+        optional = {c for c, s in SOURCES.items() if s.needs_acceptance}
+        unknown = sorted(set(codes) - optional)
+        if unknown:
+            raise ValueError(f"GLOBAL_SOURCES_ACCEPTED has unknown names {unknown}. Use {sorted(optional)}.")
         return codes
 
     @field_validator("BINANCE_INITIAL_SYMBOLS", mode="before")

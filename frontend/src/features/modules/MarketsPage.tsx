@@ -1,3 +1,4 @@
+import { LivePrices } from "@/features/markets/LivePrices";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
@@ -850,6 +851,8 @@ export const MarketsPage: React.FC = () => {
           </div>
         }
       />
+
+      <LivePrices />
 
       {registryError && (
         <div className="space-y-2">
